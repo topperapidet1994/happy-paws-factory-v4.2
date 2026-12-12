@@ -12,7 +12,7 @@ from pathlib import Path
 import random, zipfile, re, json, hashlib
 import fitz  # PyMuPDF: render the exact generated PDF pages as PNG previews
 
-st.set_page_config(page_title='Happy Paws Factory | Ultimate Pro', page_icon='🐾', layout='wide')
+st.set_page_config(page_title='Happy Paws Factory | Freeform Studio', page_icon='🐾', layout='wide')
 BASE = Path(__file__).resolve().parent
 ASSET = BASE / 'assets'
 ASSET_CATEGORIES = {
@@ -32,30 +32,17 @@ PINK = HexColor('#FCE7E7')
 GREEN = HexColor('#E4F2E7')
 PURPLE = HexColor('#EEE8FA')
 CREAM = HexColor('#FFF3D6')
+MINT = HexColor('#E0F5F1')
 
-FRAME_OPTIONS = ['Rounded pastel', 'Double line', 'Dotted classroom', 'Bold badge', 'Minimal clean']
+FRAME_OPTIONS = ['Rounded pastel', 'Double line', 'Dotted classroom', 'Bold badge', 'Minimal clean', 'Mixed per card']
 
 TEMPLATES = [
-    ('Picture Grid', 'Six picture task cards', 'grid'),
-    ('Number Train', 'Four connected train cars', 'train'),
-    ('Ten-Frame Lab', 'Ten-frame counting stations', 'ten'),
-    ('Find & Circle', 'Large picture hunt rows', 'hunt'),
-    ('Number Path', 'Stepping-stone number trail', 'path'),
-    ('Mini Quiz', 'Four multiple-choice panels', 'quiz'),
-    ('Picture Groups', 'Compare picture groups', 'groups'),
-    ('Task Ladder', 'Four rising challenge steps', 'ladder'),
-    ('Match & Solve', 'Picture-to-equation matching', 'match'),
-    ('Count & Color', 'Color-by-number style panels', 'color'),
-    ('Missing Number', 'Equation puzzle strips', 'missing'),
-    ('Number Bonds', 'Part-part-whole mats', 'bond'),
-    ('Four Corners', 'Four large challenge zones', 'corners'),
-    ('Spin & Solve', 'Spinner-inspired activity wheel', 'spin'),
-    ('Picture Graph', 'Picture graph and questions', 'graph'),
-    ('Sort & Classify', 'Sort picture groups', 'sort'),
-    ('Number Detective', 'Clue cards and solve box', 'detective'),
-    ('Domino Math', 'Domino-inspired equation tiles', 'domino'),
-    ('Show Your Work', 'Large workspace with mini tasks', 'workspace'),
-    ('Mixed Review', 'Mixed skill review board', 'review'),
+    ('Freeform Mix', 'Varied card sizes & styles', 'freeform'),
+    ('Asymmetric Split', 'Wide & compact zones', 'split'),
+    ('Staggered Tiles', 'Shifted rhythm blocks', 'stagger'),
+    ('Duo & Trio', 'Mixed two/three-row blocks', 'duotrio'),
+    ('Showcase + Mini', 'Hero zone + quick tasks', 'hero_mini'),
+    ('Playful Grid', 'Loose grid with varied styles', 'play_grid'),
 ]
 
 MODES = ['Counting', 'Addition', 'Subtraction', 'Compare', 'Missing Numbers', 'Number Bonds']
@@ -175,7 +162,7 @@ def combine_assets(uploaded, category: str):
     return merged, local
 
 
-def fit_image(c, asset, x, y, w, h, bw=False, font_pair=('Helvetica', 'Helvetica-Bold')):
+def fit_image(c, asset, x, y, w, h, bw=False, font_pair=('Helvetica', 'Helvetica-Bold'), stretch_jitter=0.0):
     reg_font, _ = font_pair
     if w <= 2 or h <= 2:
         return
@@ -187,8 +174,9 @@ def fit_image(c, asset, x, y, w, h, bw=False, font_pair=('Helvetica', 'Helvetica
         if bw:
             im = ImageOps.grayscale(im).convert('RGB')
         iw, ih = im.size
-        scale = min(w / iw, h / ih)
-        dw, dh = iw * scale, ih * scale
+        aspect_mod = 1.0 + stretch_jitter
+        scale = min(w / (iw * aspect_mod), h / ih)
+        dw, dh = iw * scale * aspect_mod, ih * scale
         c.drawImage(ImageReader(im), x + (w - dw) / 2, y + (h - dh) / 2, dw, dh, mask='auto')
     except Exception:
         c.setStrokeColor(MUTED)
@@ -246,7 +234,7 @@ def draw_header(c, w, h, brand, title, mode, pno, total, layout, font_pair):
     while fs > 10 and pdfmetrics.stringWidth(t, bold_font, fs) > w - 90:
         fs -= 1
     text(c, t, 42, h - 66, fs, True, INK, font_pair=font_pair)
-    text(c, f'{MODE_LABEL[mode]}  •  {layout}', 42, h - 88, 8, False, MUTED, font_pair=font_pair)
+    text(c, f'{MODE_LABEL[mode]}  •  {layout} (Freeform)', 42, h - 88, 8, False, MUTED, font_pair=font_pair)
 
     c.setStrokeColor(HexColor('#D7E1E7'))
     c.line(32, 35, w - 32, 35)
@@ -290,8 +278,9 @@ def make_detective_pdf(page_count, brand, title, paper, bw, limit, font_pair, fr
         for i in range(4):
             case = make_detective_case(rng, limit)
             y = top - (i + 1) * card_h - i * gap
-            rounded(c, 34, y, w - 68, card_h, white, HexColor('#BFCFD8'), 10, frame_style=frame_style)
-            c.setFillColor([BLUE, GREEN, PINK, PURPLE][i % 4])
+            eff_frame = rng.choice(FRAME_OPTIONS[:-1]) if frame_style == 'Mixed per card' else frame_style
+            rounded(c, 34, y, w - 68, card_h, white, HexColor('#BFCFD8'), rng.randint(6, 16), frame_style=eff_frame)
+            c.setFillColor([BLUE, GREEN, PINK, PURPLE, CREAM, MINT][i % 6])
             c.circle(52, y + card_h - 17, 10, fill=1, stroke=0)
             text(c, str(i + 1), 52, y + card_h - 20, 8, True, INK, 'center', font_pair=font_pair)
 
@@ -413,168 +402,228 @@ def answer_string(it, mode):
     return str(it['ans'])
 
 
-def draw_pic_row(c, asset, x, y, count, bw, icon=11, gap=2, max_w=90, font_pair=('Helvetica', 'Helvetica-Bold')):
-    if count <= 0 or max_w <= 6:
-        return
-    shown = min(count, 8)
-    step = min(icon + gap, max_w / max(1, shown))
-    sz = max(7, min(icon, step - 1))
-    for j in range(shown):
-        fit_image(c, asset, x + j * step, y, sz, sz, bw, font_pair=font_pair)
+def draw_ten_frame(c, x, y, box_w, box_h, count, asset, bw, font_pair, rng):
+    cols, rows = 5, 2
+    gap = 2
+    cw = max(8, (box_w - (cols - 1) * gap) / cols)
+    ch = max(8, (box_h - (rows - 1) * gap) / rows)
+    c.setStrokeColor(HexColor('#9FB3C0'))
+    c.setLineWidth(0.8)
+    for r in range(rows):
+        for col in range(cols):
+            idx = r * cols + col
+            cx = x + col * (cw + gap)
+            cy = y + (rows - 1 - r) * (ch + gap)
+            c.rect(cx, cy, cw, ch, fill=0, stroke=1)
+            if idx < count:
+                if rng.random() < 0.75:
+                    fit_image(c, asset, cx + 1, cy + 1, cw - 2, ch - 2, bw, font_pair=font_pair, stretch_jitter=rng.uniform(-0.12, 0.12))
+                else:
+                    c.setFillColor(INK)
+                    c.circle(cx + cw / 2, cy + ch / 2, min(cw, ch) * 0.28, fill=1, stroke=0)
 
 
-def draw_domino_pips(c, x, y, w, h, n):
+def draw_number_bond(c, x, y, box_w, box_h, it, mode, font_pair):
+    r = max(9, min(15, box_w * 0.13, box_h * 0.18))
+    top_x, top_y = x + box_w * 0.5, y + box_h - r - 4
+    left_x, bot_y = x + box_w * 0.27, y + r + 18
+    right_x = x + box_w * 0.73
+
     c.setStrokeColor(INK)
-    c.setLineWidth(1)
-    c.roundRect(x, y, w, h, 4, fill=1, stroke=0)
-    c.rect(x, y, w, h, fill=0, stroke=1)
-    cols = min(5, max(1, n))
-    rows = (n + cols - 1) // cols
-    dot_r = min(2.4, (w - 8) / (cols * 3), (h - 8) / (rows * 3))
-    c.setFillColor(INK)
-    for k in range(n):
-        rr = k // cols
-        cc = k % cols
-        cx = x + 6 + cc * ((w - 12) / max(1, cols)) + dot_r
-        cy = y + h - 6 - rr * ((h - 12) / max(1, rows)) - dot_r
-        c.circle(cx, cy, max(1.2, dot_r), fill=1, stroke=0)
+    c.setLineWidth(1.1)
+    c.line(top_x, top_y - r, left_x, bot_y + r)
+    c.line(top_x, top_y - r, right_x, bot_y + r)
+
+    total_val = it.get('total', it['ans'])
+    if mode == 'Missing Numbers':
+        top_lbl = str(total_val)
+        left_lbl = str(it['a'])
+        right_lbl = '?'
+    elif mode == 'Subtraction':
+        top_lbl = str(it['a'])
+        left_lbl = str(it['b'])
+        right_lbl = '?'
+    else:
+        top_lbl = '?'
+        left_lbl = str(it['a'])
+        right_lbl = str(it['b'])
+
+    for cx, cy, lbl in [(top_x, top_y, top_lbl), (left_x, bot_y, left_lbl), (right_x, bot_y, right_lbl)]:
+        c.setFillColor(white)
+        c.circle(cx, cy, r, fill=1, stroke=1)
+        text(c, lbl, cx, cy - 3.5, max(8, r * 0.8), True, INK, 'center', font_pair=font_pair)
 
 
-def draw_activity(c, box, idx, it, mode, asset, bw, kind, font_pair, frame_style):
+def draw_freeform_activity(c, box, idx, it, mode, assets, bw, font_pair, frame_style, rng):
     x, y, w, h = box
-    palette = [BLUE, GREEN, PINK, PURPLE, CREAM]
-    rounded(c, x, y, w, h, white, HexColor('#C8D6DE'), 9, frame_style=frame_style)
-    c.setFillColor(palette[(idx - 1) % len(palette)])
-    c.circle(x + 15, y + h - 15, 9, fill=1, stroke=0)
-    text(c, idx, x + 15, y + h - 18, 7, True, INK, 'center', font_pair=font_pair)
+    palette = [BLUE, GREEN, PINK, PURPLE, CREAM, MINT]
+    eff_frame = rng.choice(FRAME_OPTIONS[:-1]) if frame_style == 'Mixed per card' else frame_style
+    corner_r = rng.randint(5, 16)
+    rounded(c, x, y, w, h, white, HexColor('#C8D6DE'), corner_r, frame_style=eff_frame)
 
-    if kind == 'graph' and idx == 1:
-        text(c, 'Picture Graph — Count & Compare', x + 30, y + h - 19, 9, True, INK, font_pair=font_pair)
-        bar_y = y + 18
-        for row_i in range(3):
-            ry = bar_y + row_i * 22
-            fit_image(c, asset, x + 14, ry, 16, 16, bw, font_pair=font_pair)
-            c.setStrokeColor(HexColor('#D7E1E7'))
-            for cell in range(6):
-                c.rect(x + 36 + cell * 22, ry, 20, 16, fill=0, stroke=1)
-        return
+    badge_x = x + rng.randint(12, 22)
+    badge_y = y + h - rng.randint(13, 18)
+    c.setFillColor(rng.choice(palette))
+    c.circle(badge_x, badge_y, 9, fill=1, stroke=0)
+    text(c, idx, badge_x, badge_y - 3, 7, True, INK, 'center', font_pair=font_pair)
+
+    asset_main = rng.choice(assets)
+    asset_alt = rng.choice(assets)
+    style_pick = rng.choice(['scatter_pic', 'ten_frame', 'bond_visual', 'dual_compare', 'big_hero'])
+
+    ans_y = y + rng.randint(9, 15)
+    ans_fs = rng.randint(12, 17) if w > 175 else rng.randint(10, 14)
 
     if mode == 'Counting':
         count = it['a']
-        avail_w = max(24, w - 24)
-        avail_h = max(20, h - 54)
-        cols = min(5, max(1, int(avail_w // 26)))
-        rows = (count + cols - 1) // cols
-        icon = min(22, max(10, min(avail_w / max(1, cols) - 3, avail_h / max(1, rows) - 3)))
-        for j in range(count):
-            rr = j // cols
-            cc = j % cols
-            fit_image(c, asset, x + 12 + cc * (icon + 3), y + h - 32 - (rr + 1) * (icon + 3), icon, icon, bw, font_pair=font_pair)
-        text(c, 'Count:', x + 12, y + 11, 8, True, MUTED, font_pair=font_pair)
-        text(c, '______', x + w - 12, y + 11, 11, True, INK, 'right', font_pair=font_pair)
+        if style_pick == 'ten_frame' and w >= 120 and h >= 85:
+            draw_ten_frame(c, x + 12, y + 26, min(w - 24, 140), min(h - 46, 56), count, asset_main, bw, font_pair, rng)
+        else:
+            avail_w = max(24, w - 26)
+            avail_h = max(22, h - 54)
+            cols = min(5, max(1, int(avail_w // rng.randint(22, 30))))
+            rows = (count + cols - 1) // cols
+            base_icon = min(28, max(10, min(avail_w / max(1, cols) - 3, avail_h / max(1, rows) - 3)))
+            for j in range(count):
+                rr = j // cols
+                cc = j % cols
+                scale_j = rng.uniform(0.75, 1.15)
+                sz = max(9, base_icon * scale_j)
+                jx = rng.uniform(-2, 2)
+                jy = rng.uniform(-2, 2)
+                px = x + 12 + cc * (base_icon + 4) + jx
+                py = y + h - 30 - (rr + 1) * (base_icon + 4) + jy
+                fit_image(c, asset_main, px, py, sz, sz, bw, font_pair=font_pair, stretch_jitter=rng.uniform(-0.15, 0.15))
+
+        prompt_style = rng.choice(['Count:', 'How many?', 'Total:'])
+        text(c, prompt_style, x + 12, ans_y, 8, True, MUTED, font_pair=font_pair)
+        blank_len = rng.choice(['_____', '______', '____'])
+        text(c, blank_len, x + w - 12, ans_y, ans_fs, True, INK, 'right', font_pair=font_pair)
     else:
-        top_y = y + h - 28
-        pic_h = max(18, min(32, h * 0.28))
-        pic_y = max(y + 30, top_y - pic_h)
-        half_w = max(24, (w - 36) / 2)
+        top_zone_y = y + h - 28
+        avail_h = max(22, top_zone_y - (y + 30))
+        pic_h = min(avail_h, rng.uniform(22, 44))
+        pic_y = max(y + 28, top_zone_y - pic_h)
 
-        if mode in ('Addition', 'Subtraction', 'Compare'):
-            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
-            fit_image(c, asset, x + 18 + half_w, pic_y, half_w, pic_h, bw, font_pair=font_pair)
-            if h >= 115:
-                draw_pic_row(c, asset, x + 12, pic_y - 13, it['a'], bw, icon=10, gap=1, max_w=half_w, font_pair=font_pair)
-                draw_pic_row(c, asset, x + 18 + half_w, pic_y - 13, it['b'], bw, icon=10, gap=1, max_w=half_w, font_pair=font_pair)
-        elif kind == 'domino':
-            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
-            draw_domino_pips(c, x + 18 + half_w, pic_y, min(42, half_w), pic_h, min(it['a'], 10))
+        if style_pick == 'bond_visual' and w >= 130 and h >= 95:
+            draw_number_bond(c, x + 10, y + 22, min(w * 0.45, 135), min(h - 36, 76), it, mode, font_pair)
+        elif mode in ('Addition', 'Subtraction', 'Compare'):
+            half_w = max(24, (w - 38) / 2)
+            w1 = half_w * rng.uniform(0.75, 1.12)
+            w2 = half_w * rng.uniform(0.75, 1.12)
+            fit_image(c, asset_main, x + 12, pic_y, w1, pic_h, bw, font_pair=font_pair, stretch_jitter=rng.uniform(-0.14, 0.14))
+            fit_image(c, asset_alt, x + 18 + half_w, pic_y, w2, pic_h, bw, font_pair=font_pair, stretch_jitter=rng.uniform(-0.14, 0.14))
+            if h >= 115 and rng.random() < 0.7:
+                mini_sz = rng.uniform(8, 12)
+                for k in range(min(it['a'], 7)):
+                    fit_image(c, asset_main, x + 12 + k * (mini_sz + 1), pic_y - mini_sz - 2, mini_sz, mini_sz, bw, font_pair=font_pair)
+                for k in range(min(it['b'], 7)):
+                    fit_image(c, asset_alt, x + 18 + half_w + k * (mini_sz + 1), pic_y - mini_sz - 2, mini_sz, mini_sz, bw, font_pair=font_pair)
         else:
-            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
+            hero_w = min(w * rng.uniform(0.28, 0.48), 75)
+            fit_image(c, asset_main, x + 14, pic_y, hero_w, pic_h, bw, font_pair=font_pair, stretch_jitter=rng.uniform(-0.15, 0.15))
 
+        blank = rng.choice(['____', '_____', '______'])
         if mode == 'Addition':
-            expr = f"{it['a']} + {it['b']} = _____"
+            expr = f"{it['a']} + {it['b']} = {blank}"
         elif mode == 'Subtraction':
-            expr = f"{it['a']} − {it['b']} = _____"
+            expr = f"{it['a']} − {it['b']} = {blank}"
         elif mode == 'Compare':
-            expr = f"{it['a']}  _____  {it['b']}"
+            expr = f"{it['a']}  {blank}  {it['b']}"
         elif mode == 'Missing Numbers':
-            expr = f"{it['a']} + _____ = {it['total']}"
+            expr = f"{it['a']} + {blank} = {it['total']}"
         else:
-            expr = f"{it['a']} + {it['b']} = _____"
+            expr = f"{it['a']} + {it['b']} = {blank}"
 
-        fs = 14 if w > 180 else 11
-        text(c, expr, x + w - 12, y + 11, fs, True, INK, 'right', font_pair=font_pair)
+        align_expr = rng.choice(['right', 'left']) if w > 220 else 'right'
+        if align_expr == 'left' and style_pick != 'bond_visual':
+            text(c, expr, x + 12, ans_y, ans_fs, True, INK, 'left', font_pair=font_pair)
+        else:
+            text(c, expr, x + w - 12, ans_y, ans_fs, True, INK, 'right', font_pair=font_pair)
 
 
-def template_boxes(kind, w, h):
-    L, R = 36, w - 36
-    B, T = 54, h - 125
+def freeform_boxes(kind, w, h, rng):
+    L, R = 34, w - 34
+    B, T = 52, h - 122
     W = R - L
     H = T - B
-    g = 10
+    g = rng.randint(8, 14)
 
-    def grid(cols, rows):
-        cw = (W - g * (cols - 1)) / cols
-        ch = (H - g * (rows - 1)) / rows
-        return [(L + j * (cw + g), B + (rows - 1 - i) * (ch + g), cw, ch) for i in range(rows) for j in range(cols)]
+    pattern = kind
+    if kind == 'freeform':
+        pattern = rng.choice(['split', 'stagger', 'duotrio', 'hero_mini', 'play_grid'])
 
-    if kind == 'grid':
-        return grid(2, 3)
-    if kind == 'train':
-        ch = (H - 3 * g) / 4
-        return [(L, B + i * (ch + g), W, ch) for i in range(4)]
-    if kind in ('ten', 'quiz', 'bond', 'corners', 'sort', 'color'):
-        return grid(2, 2)
-    if kind == 'hunt':
-        ch = (H - 3 * g) / 4
-        return [(L, B + i * (ch + g), W, ch) for i in range(4)]
-    if kind == 'path':
+    if pattern == 'split':
+        top_h = H * rng.uniform(0.26, 0.36)
+        mid_h = H * rng.uniform(0.28, 0.36)
+        bot_h = max(60, H - top_h - mid_h - 2 * g)
+        y3 = B + bot_h + g
+        y2 = y3 + mid_h + g
         return [
-            (L, B + H * 0.70, W * 0.46, H * 0.27),
-            (L + W * 0.54, B + H * 0.70, W * 0.46, H * 0.27),
-            (L + W * 0.27, B + H * 0.36, W * 0.46, H * 0.27),
-            (L, B, W * 0.46, H * 0.27),
-            (L + W * 0.54, B, W * 0.46, H * 0.27),
+            (L, y2, W * 0.58, top_h),
+            (L + W * 0.58 + g, y2, W * 0.42 - g, top_h),
+            (L, y3, W * 0.42, mid_h),
+            (L + W * 0.42 + g, y3, W * 0.58 - g, mid_h),
+            (L, B, W * 0.5, bot_h),
+            (L + W * 0.5 + g, B, W * 0.5 - g, bot_h),
         ]
-    if kind == 'groups':
+
+    if pattern == 'stagger':
+        rows = 4
+        ch = (H - (rows - 1) * g) / rows
+        out = []
+        for i in range(rows):
+            yy = B + (rows - 1 - i) * (ch + g)
+            shift = rng.uniform(0, W * 0.08)
+            left_w = W * rng.uniform(0.42, 0.56) - shift * 0.5
+            right_w = max(70, W - left_w - g)
+            out.append((L + shift * 0.3, yy, left_w, ch))
+            out.append((L + left_w + g, yy, right_w, ch))
+        return out
+
+    if pattern == 'duotrio':
+        top_h = H * 0.34
+        bot_h = max(65, H - top_h - g)
+        y_bot = B
+        y_top = B + bot_h + g
+        w_top = (W - g) / 2
+        w_bot = (W - 2 * g) / 3
         return [
-            (L, B + H * 0.53, W * 0.48, H * 0.42),
-            (L + W * 0.52, B + H * 0.53, W * 0.48, H * 0.42),
-            (L, B, W * 0.48, H * 0.48),
-            (L + W * 0.52, B, W * 0.48, H * 0.48),
+            (L, y_top, w_top, top_h),
+            (L + w_top + g, y_top, w_top, top_h),
+            (L, y_bot, w_bot, bot_h),
+            (L + w_bot + g, y_bot, w_bot, bot_h),
+            (L + 2 * (w_bot + g), y_bot, w_bot, bot_h),
         ]
-    if kind == 'ladder':
-        return [(L + i * W * 0.055, B + i * H * 0.245, W * (0.72 + i * 0.07), H * 0.22) for i in range(4)]
-    if kind in ('match', 'domino', 'review'):
-        return grid(2, 3)
-    if kind == 'missing':
-        ch = (H - 4 * g) / 5
-        return [(L, B + i * (ch + g), W, ch) for i in range(5)]
-    if kind == 'spin':
+
+    if pattern == 'hero_mini':
+        hero_h = H * 0.42
+        sub_h = max(65, H - hero_h - g)
+        y_sub = B
+        y_hero = B + sub_h + g
+        w2 = (W - g) / 2
+        half_sub = (sub_h - g) / 2
         return [
-            (L + W * 0.25, B + H * 0.53, W * 0.5, H * 0.43),
-            (L, B, W * 0.48, H * 0.47),
-            (L + W * 0.52, B, W * 0.48, H * 0.47),
+            (L, y_hero, W, hero_h),
+            (L, y_sub + half_sub + g, w2, half_sub),
+            (L + w2 + g, y_sub + half_sub + g, w2, half_sub),
+            (L, y_sub, w2, half_sub),
+            (L + w2 + g, y_sub, w2, half_sub),
         ]
-    if kind == 'graph':
-        return [
-            (L, B + H * 0.48, W, H * 0.48),
-            (L, B, W * 0.48, H * 0.44),
-            (L + W * 0.52, B, W * 0.48, H * 0.44),
-        ]
-    if kind == 'detective':
-        return [
-            (L, B + H * 0.58, W, H * 0.36),
-            (L, B + H * 0.30, W * 0.48, H * 0.24),
-            (L + W * 0.52, B + H * 0.30, W * 0.48, H * 0.24),
-            (L, B, W, H * 0.25),
-        ]
-    if kind == 'workspace':
-        return [
-            (L, B + H * 0.38, W, H * 0.60),
-            (L, B, W * 0.48, H * 0.33),
-            (L + W * 0.52, B, W * 0.48, H * 0.33),
-        ]
-    return grid(2, 3)
+
+    cols = rng.choice([2, 3])
+    rows = rng.choice([2, 3])
+    cw = (W - (cols - 1) * g) / cols
+    ch = (H - (rows - 1) * g) / rows
+    out = []
+    for r_i in range(rows):
+        for c_i in range(cols):
+            bx = L + c_i * (cw + g) + rng.uniform(-2, 2)
+            by = B + (rows - 1 - r_i) * (ch + g) + rng.uniform(-2, 2)
+            bw_box = max(65, cw * rng.uniform(0.92, 1.0))
+            bh_box = max(55, ch * rng.uniform(0.92, 1.0))
+            out.append((bx, by, bw_box, bh_box))
+    return out
 
 
 def make_pdf(page_specs, brand, title, mode, paper, bw, limit, font_pair, frame_style):
@@ -584,16 +633,15 @@ def make_pdf(page_specs, brand, title, mode, paper, bw, limit, font_pair, frame_
     w, h = size
     answer_pages = []
     for pno, spec in enumerate(page_specs, 1):
-        template = TEMPLATES[(pno - 1) % 20]
+        rng = random.Random(982451 + pno * 7919)
+        template = TEMPLATES[(pno - 1) % len(TEMPLATES)]
         name, _, kind = template
         draw_header(c, w, h, brand, title, mode, pno, len(page_specs), name, font_pair)
-        boxes = template_boxes(kind, w, h)
-        rng = random.Random(982451 + pno * 7919)
+        boxes = freeform_boxes(kind, w, h, rng)
         page_items = make_page_items(mode, limit, len(boxes), rng)
         items = []
         for idx, (box, it) in enumerate(zip(boxes, page_items), 1):
-            asset = spec['assets'][(idx - 1) % len(spec['assets'])]
-            draw_activity(c, box, idx, it, mode, asset, bw, kind, font_pair, frame_style)
+            draw_freeform_activity(c, box, idx, it, mode, spec['assets'], bw, font_pair, frame_style, rng)
             items.append({'item': idx, 'answer': answer_string(it, mode), 'prompt': MODE_LABEL[mode]})
         answer_pages.append({'page': pno, 'template': name, 'items': items})
         c.showPage()
@@ -718,7 +766,7 @@ st.markdown(
 .hero h1{margin:0;color:#243746;font-size:2rem}.hero p{margin:.35rem 0 0;color:#617786}
 div.stButton>button[kind="primary"]{border-radius:12px;font-weight:700;min-height:3rem}
 </style>
-<div class="hero"><h1>🐾 Happy Paws Factory</h1><p>ULTIMATE PRO • Printable worksheet studio for Teachers Pay Teachers</p></div>""",
+<div class="hero"><h1>🐾 Happy Paws Factory</h1><p>FREEFORM STUDIO • Unfixed image sizes & randomized question styles</p></div>""",
     unsafe_allow_html=True,
 )
 
@@ -808,7 +856,7 @@ if assets and image_mode == 'Assign images by page' and subject == 'Math Workshe
 if subject == 'Math Detectives':
     st.info('แต่ละหน้า มี 4 คดี แต่ละคดีมีคำใบ้ 3 ข้อที่เชื่อมโยงกัน เด็กต้องหาจำนวนผลไม้แต่ละชนิดและหาผลรวม โดยเฉลยคำนวณจากคำใบ้จริง')
 else:
-    st.info('มี 20 โครงสร้างหน้าแตกต่างกันตามลำดับหน้า พร้อมโจทย์ที่สุ่มแยกต่อหน้า')
+    st.info('โหมดออกแบบอิสระ: สุ่มจัดสัดส่วนกล่อง ขนาดภาพ สัดส่วนรูป และรูปแบบโจทย์ (ภาพกระจัดกระจาย, Ten-Frame, Number Bond, สมการ) แตกต่างกันในแต่ละข้อ')
 
 st.subheader('3. Preview & production')
 if subject == 'Math Worksheets':
@@ -821,7 +869,7 @@ if st.button('🔍 Create 1-page production preview', use_container_width=True, 
         pdf, ap = make_detective_pdf(1, brand, title, paper, bw, int(limit), font_pair, frame_style)
         ans = make_detective_answer_pdf(ap, brand, title, paper, font_pair)
     else:
-        specs = [{'assets': assets[:min(4, len(assets))]}]
+        specs = [{'assets': assets}]
         pdf, ap = make_pdf(specs, brand, title, mode, paper, bw, int(limit), font_pair, frame_style)
         ans = make_answer_pdf(ap, brand, title, paper, font_pair)
     st.session_state['preview_pdf'] = pdf
@@ -847,7 +895,7 @@ if st.button('🚀 Generate complete TPT product pack', type='primary', use_cont
                     chosen = [assets[manual.get(pno, 0)]]
                 else:
                     offset = (pno - 1) % len(assets)
-                    chosen = [assets[(offset + j) % len(assets)] for j in range(min(4, len(assets)))]
+                    chosen = [assets[(offset + j) % len(assets)] for j in range(len(assets))]
                 specs.append({'assets': chosen})
             pdf, ap = make_pdf(specs, brand, title, mode, paper, bw, int(limit), font_pair, frame_style)
             ans = make_answer_pdf(ap, brand, title, paper, font_pair)
@@ -867,9 +915,10 @@ if st.button('🚀 Generate complete TPT product pack', type='primary', use_cont
                 'number_range': int(limit),
                 'font': font_choice,
                 'frame': frame_choice,
+                'layout_mode': 'Freeform randomized layout & question style',
                 'answer_pages': ap,
                 'layout_sequence': (
-                    [TEMPLATES[i % 20][0] for i in range(int(pages))]
+                    [TEMPLATES[i % len(TEMPLATES)][0] for i in range(int(pages))]
                     if subject == 'Math Worksheets'
                     else ['4 clue cases per page'] * int(pages)
                 ),
