@@ -1,1982 +1,394 @@
-import io
-import random
-import string
-import re
-import json
-import time
-import os
-import urllib.parse
-import urllib.request
-from pathlib import Path
-
+from __future__ import annotations
 import streamlit as st
-from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
-from reportlab.lib.pagesizes import A4, letter
-from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import letter, A4
+from reportlab.lib.colors import HexColor, white, black
+from reportlab.lib.utils import ImageReader
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from PIL import Image, ImageOps
+from io import BytesIO
+from pathlib import Path
+import random, zipfile, re, json, hashlib, os
 
+st.set_page_config(page_title='Happy Paws Factory | Ultimate Pro', page_icon='🐾', layout='wide')
+BASE=Path(__file__).resolve().parent
+ASSET=BASE/'assets'
+ASSET_CATEGORIES={'Animals':['animals','animal'],'Fruits':['fruits','fruit'],'Vehicles':['vehicles','vehicle'],'Objects':['objects','images'],'Mixed':['animals','fruits','vehicles','objects','images']}
+IMAGE_EXTS={'.png','.jpg','.jpeg','.webp'}
+INK=HexColor('#243746'); MUTED=HexColor('#617786'); PALE=HexColor('#F3F7FA'); GOLD=HexColor('#F6C85F'); BLUE=HexColor('#DCEEF7'); PINK=HexColor('#FCE7E7'); GREEN=HexColor('#E4F2E7'); PURPLE=HexColor('#EEE8FA')
 
-# =========================================================
-# การตั้งค่าหลัก
-# =========================================================
+# Font fallback: DejaVu is bundled by most Linux Streamlit images; PDF uses registered TTF where available.
+FONT='Helvetica'; BOLD='Helvetica-Bold'
+for regular,bold in [('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),(str(ASSET/'fonts'/'ComicNeue-Regular.ttf'),str(ASSET/'fonts'/'ComicNeue-Bold.ttf'))]:
+    if Path(regular).exists() and Path(bold).exists():
+        try:
+            pdfmetrics.registerFont(TTFont('HPF-Regular',regular)); pdfmetrics.registerFont(TTFont('HPF-Bold',bold)); FONT='HPF-Regular'; BOLD='HPF-Bold'; break
+        except Exception: pass
 
-PAGE_WIDTH = 1240
-PAGE_HEIGHT = 1754
+TEMPLATES=[
+ ('Picture Grid','Six picture task cards','grid'),('Number Train','Four connected train cars','train'),('Ten-Frame Lab','Ten-frame counting stations','ten'),('Find & Circle','Large picture hunt rows','hunt'),('Number Path','Stepping-stone number trail','path'),('Mini Quiz','Four multiple-choice panels','quiz'),('Picture Groups','Compare picture groups','groups'),('Task Ladder','Four rising challenge steps','ladder'),('Match & Solve','Picture-to-equation matching','match'),('Count & Color','Color-by-number style panels','color'),('Missing Number','Equation puzzle strips','missing'),('Number Bonds','Part-part-whole mats','bond'),('Four Corners','Four large challenge zones','corners'),('Spin & Solve','Spinner-inspired activity wheel','spin'),('Picture Graph','Picture graph and questions','graph'),('Sort & Classify','Sort picture groups','sort'),('Number Detective','Clue cards and solve box','detective'),('Domino Math','Domino-inspired equation tiles','domino'),('Show Your Work','Large workspace with mini tasks','workspace'),('Mixed Review','Mixed skill review board','review')]
+MODES=['Counting','Addition','Subtraction','Compare','Missing Numbers','Number Bonds']
+MODE_LABEL={'Counting':'Count the pictures','Addition':'Add the groups','Subtraction':'Take away and solve','Compare':'Compare the numbers','Missing Numbers':'Find the missing number','Number Bonds':'Complete the number bond'}
 
-WHITE = (255, 255, 255)
-BLACK = (20, 20, 20)
-GRAY = (145, 145, 145)
-LIGHT_GRAY = (210, 210, 210)
+def clean_name(s): return re.sub(r'[^A-Za-z0-9 _-]','',Path(s).stem).replace('_',' ').strip() or 'Picture'
+def read_images(files):
+    out=[]
+    for f in files or []:
+        try:
+            raw=f.getvalue(); im=Image.open(BytesIO(raw)); im.verify(); im=Image.open(BytesIO(raw)).convert('RGBA')
+            if im.width<20 or im.height<20: continue
+            out.append({'name':clean_name(f.name),'raw':raw,'image':im,'hash':hashlib.sha1(raw).hexdigest()})
+        except Exception: pass
+    return out
 
-# =========================================================
-# ระบบค้นภาพจาก Unsplash / Pexels / Pixabay
-# =========================================================
-WEB_ASSET_DIR = Path("assets/web_images")
-WEB_ASSET_DIR.mkdir(parents=True, exist_ok=True)
-WEB_USER_AGENT = "WorksheetGeneratorV2/2.1 (educational worksheet generator)"
-UNSPLASH_API_BASE = "https://api.unsplash.com"
-DEFAULT_UNSPLASH_KEY = os.getenv("UNSPLASH_ACCESS_KEY", "").strip()
-SUPPORTED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
-
-CATEGORY_TERMS = {
-    "Animals": [
-        "ant", "bear", "cat", "dog", "elephant", "fish", "frog", "giraffe",
-        "lion", "monkey", "mouse", "panda", "penguin", "rabbit", "tiger",
-        "turtle", "zebra", "cow", "chicken", "duck",
-    ],
-    "Fruits": [
-        "apple", "banana", "orange", "strawberry", "watermelon", "grape",
-        "pear", "pineapple", "peach", "lemon", "lime", "mango", "kiwi",
-        "cherry", "blueberry", "raspberry", "coconut", "avocado", "papaya", "melon",
-    ],
-    "Vehicles": [
-        "car", "bus", "truck", "train", "airplane", "helicopter", "boat",
-        "bicycle", "motorcycle", "fire truck", "ambulance", "tractor",
-        "school bus", "taxi", "police car", "rocket", "submarine", "scooter",
-        "van", "dump truck",
-    ],
-    "Objects": [
-        "ball", "book", "pencil", "backpack", "chair", "table", "clock",
-        "umbrella", "hat", "shoe", "cup", "spoon", "plate", "scissors",
-        "crayon", "ruler", "toy", "kite", "camera", "key",
-    ],
-}
-
-
-def _safe_filename(text):
-    text = re.sub(r"[^a-zA-Z0-9_-]+", "_", str(text)).strip("_")
-    return text[:100] or "image"
-
-
-def _metadata_path(provider, term):
-    return WEB_ASSET_DIR / f"{_safe_filename(provider)}__{_safe_filename(term)}.json"
-
-
-def _image_path(provider, term):
-    return WEB_ASSET_DIR / f"{_safe_filename(provider)}__{_safe_filename(term)}.png"
-
-
-def _http_json(url, headers=None):
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": WEB_USER_AGENT, **(headers or {})},
-    )
-    with urllib.request.urlopen(request, timeout=25) as response:
-        return json.loads(response.read().decode("utf-8"))
-
-
-def _download_bytes(url, headers=None):
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": WEB_USER_AGENT, **(headers or {})},
-    )
-    with urllib.request.urlopen(request, timeout=30) as response:
-        return response.read()
-
-
-def _make_line_art(image, threshold=210):
-    """แปลงภาพเว็บเป็นภาพลายเส้นขาวดำสำหรับใบงาน."""
-    image = image.convert("RGB")
-    gray = image.convert("L")
-    gray = ImageOps.autocontrast(gray) if "ImageOps" in globals() else gray
-    edges = gray.filter(ImageFilter.FIND_EDGES)
-    edges = ImageOps.autocontrast(edges) if "ImageOps" in globals() else edges
-    # ขยายเส้นเล็กน้อยและกลับด้านให้เส้นเป็นสีดำบนพื้นขาว
-    edges = edges.point(lambda p: 0 if p < threshold else 255)
-    rgba = Image.new("RGBA", edges.size, (255, 255, 255, 0))
-    rgba.paste((20, 20, 20, 255), mask=edges.point(lambda p: 255 - p))
-    return rgba
-
-
-def _search_unsplash(term, api_key):
-    if not api_key:
-        return None
-    query = urllib.parse.urlencode({"query": term, "per_page": 10, "orientation": "squarish"})
-    data = _http_json(
-        f"{UNSPLASH_API_BASE}/search/photos?{query}",
-        {"Authorization": f"Client-ID {api_key}"},
-    )
-    results = data.get("results", [])
-    if not results:
-        return None
-    item = results[0]
-    return {
-        "provider": "Unsplash",
-        "title": item.get("alt_description") or item.get("description") or term,
-        "creator": (item.get("user") or {}).get("name", "Unknown"),
-        "creator_url": (item.get("user") or {}).get("links", {}).get("html", ""),
-        "source_page": item.get("links", {}).get("html", ""),
-        "image_url": (item.get("urls") or {}).get("small") or (item.get("urls") or {}).get("regular"),
-        "download_location": (item.get("links") or {}).get("download_location"),
-        "id": item.get("id", ""),
-    }
-
-
-def _search_pexels(term, api_key):
-    if not api_key:
-        return None
-    query = urllib.parse.urlencode({"query": term, "per_page": 10, "orientation": "square"})
-    data = _http_json(
-        f"https://api.pexels.com/v1/search?{query}",
-        {"Authorization": api_key},
-    )
-    photos = data.get("photos", [])
-    if not photos:
-        return None
-    item = photos[0]
-    src = item.get("src") or {}
-    return {
-        "provider": "Pexels",
-        "title": term,
-        "creator": (item.get("photographer") or "Unknown"),
-        "creator_url": item.get("photographer_url", ""),
-        "source_page": item.get("url", ""),
-        "image_url": src.get("large") or src.get("medium") or src.get("original"),
-        "download_location": None,
-        "id": str(item.get("id", "")),
-    }
-
-
-def _search_pixabay(term, api_key):
-    if not api_key:
-        return None
-    query = urllib.parse.urlencode({
-        "key": api_key, "q": term, "image_type": "photo",
-        "orientation": "horizontal", "per_page": 10, "safesearch": "true",
-    })
-    data = _http_json(f"https://pixabay.com/api/?{query}")
-    hits = data.get("hits", [])
-    if not hits:
-        return None
-    item = hits[0]
-    return {
-        "provider": "Pixabay",
-        "title": term,
-        "creator": item.get("user", "Unknown"),
-        "creator_url": f"https://pixabay.com/users/{item.get('user', '')}-{item.get('user_id', '')}/" if item.get("user") else "",
-        "source_page": item.get("pageURL", ""),
-        "image_url": item.get("webformatURL") or item.get("largeImageURL"),
-        "download_location": None,
-        "id": str(item.get("id", "")),
-    }
-
-
-def _get_web_image(term, output_size=260):
-    """ค้นและแคชภาพ โดยใช้ Unsplash เป็นแหล่งหลัก แล้ว fallback ไป Pexels/Pixabay."""
-    providers = [
-        ("Unsplash", st.session_state.get("unsplash_key", ""), _search_unsplash),
-        ("Pexels", st.session_state.get("pexels_key", ""), _search_pexels),
-        ("Pixabay", st.session_state.get("pixabay_key", ""), _search_pixabay),
-    ]
-
-    for provider, api_key, search_func in providers:
-        if not api_key:
-            continue
-
-        image_path = _image_path(provider, term)
-        metadata_path = _metadata_path(provider, term)
-        if image_path.exists() and metadata_path.exists():
+def load_local_images(category='Mixed'):
+    """Load image files recursively from the version's assets folders."""
+    found=[]; seen=set()
+    for folder in ASSET_CATEGORIES.get(category, ASSET_CATEGORIES['Mixed']):
+        root=ASSET/folder
+        if not root.exists(): continue
+        for path in sorted(root.rglob('*')):
+            if not path.is_file() or path.suffix.lower() not in IMAGE_EXTS: continue
             try:
-                with Image.open(image_path) as cached:
-                    icon = cached.convert("RGBA")
-                    icon.thumbnail((output_size, output_size), Image.Resampling.LANCZOS)
-                    return icon.copy()
-            except Exception:
-                pass
-
-        try:
-            result = search_func(term, api_key)
-            if not result or not result.get("image_url"):
-                continue
-
-            # Unsplash กำหนดให้เรียก download_location เมื่อมีการดาวน์โหลด
-            if provider == "Unsplash" and result.get("download_location"):
-                try:
-                    _http_json(
-                        result["download_location"],
-                        {"Authorization": f"Client-ID {api_key}"},
-                    )
-                except Exception:
-                    pass
-
-            raw = _download_bytes(result["image_url"])
-            with Image.open(io.BytesIO(raw)) as source:
-                image = source.convert("RGBA")
-                image.thumbnail((900, 900), Image.Resampling.LANCZOS)
-                if st.session_state.get("web_line_art", True):
-                    image = _make_line_art(image)
-                image.save(image_path, format="PNG", optimize=True)
-
-            result.update({
-                "term": term,
-                "downloaded_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-                "license_note": "Use subject to the provider's current license/API terms; verify before commercial distribution.",
-                "cached_file": str(image_path),
-            })
-            metadata_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-
-            with Image.open(image_path) as cached:
-                icon = cached.convert("RGBA")
-                icon.thumbnail((output_size, output_size), Image.Resampling.LANCZOS)
-                return icon.copy()
-        except Exception:
-            continue
-
-    return None
-
-
-# =========================================================
-# ระบบฟอนต์
-# =========================================================
-
-def find_font(bold=False):
-    """เลือกฟอนต์ Comic Neue สำหรับใบงานเด็ก และมีฟอนต์สำรองสำหรับ Cloud."""
-    preferred_names = (
-        ["ComicNeue-Bold.otf", "ComicNeue-Bold.ttf", "Lato-Bold.ttf", "DejaVuSans-Bold.ttf"]
-        if bold else
-        ["ComicNeue-Regular.otf", "ComicNeue-Regular.ttf", "Lato-Regular.ttf", "DejaVuSans.ttf"]
-    )
-    roots = [
-        Path("assets/fonts"),
-        Path("/usr/share/fonts/opentype/comic-neue"),
-        Path("/usr/share/fonts/truetype/lato"),
-        Path("/usr/share/fonts/truetype/dejavu"),
-        Path("/usr/share/fonts"),
-        Path("/usr/local/share/fonts"),
-    ]
-    for name in preferred_names:
-        for root in roots:
-            candidate = root / name
-            if candidate.is_file():
-                return str(candidate)
-    # รองรับเครื่อง Windows กรณีรันในเครื่อง
-    windows_candidates = (
-        [r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\tahomabd.ttf"]
-        if bold else
-        [r"C:\Windows\Fonts\arial.ttf", r"C:\Windows\Fonts\tahoma.ttf"]
-    )
-    for candidate in windows_candidates:
-        if Path(candidate).is_file():
-            return candidate
-    raise FileNotFoundError(
-        "ไม่พบฟอนต์ กรุณาตรวจสอบโฟลเดอร์ assets/fonts หรือ packages.txt"
-    )
-
-
-REGULAR_FONT = find_font(False)
-BOLD_FONT = find_font(True)
-
-
-def get_font(size, bold=False):
-    path = BOLD_FONT if bold else REGULAR_FONT
-    return ImageFont.truetype(path, size=size)
-
-
-# =========================================================
-# เครื่องมือจัดหน้า
-# =========================================================
-
-def draw_centered_text(draw, box, text, text_font, fill=BLACK):
-    x1, y1, x2, y2 = box
-    text = str(text)
-    # ลดขนาดอัตโนมัติเมื่อข้อความยาว ป้องกันล้นกรอบ/ชนภาพ
-    size = getattr(text_font, "size", 30)
-    min_size = max(14, int(size * 0.68))
-    font = text_font
-    while size > min_size:
-        bounds = draw.textbbox((0, 0), text, font=font)
-        if (bounds[2] - bounds[0] <= x2 - x1 - 12 and
-                bounds[3] - bounds[1] <= y2 - y1 - 8):
-            break
-        size -= 1
-        font = ImageFont.truetype(font.path, size=size)
-    bounds = draw.textbbox((0, 0), text, font=font)
-    text_width = bounds[2] - bounds[0]
-    text_height = bounds[3] - bounds[1]
-    x = x1 + ((x2 - x1) - text_width) / 2
-    y = y1 + ((y2 - y1) - text_height) / 2 - bounds[1]
-    draw.text((x, y), text, font=font, fill=fill)
-
-
-def rounded_panel(draw, box, radius=24, width=4):
-    draw.rounded_rectangle(
-        box,
-        radius=radius,
-        fill=WHITE,
-        outline=BLACK,
-        width=width,
-    )
-
-
-def activity_badge(draw, x, y, number):
-    draw.ellipse(
-        (x, y, x + 48, y + 48),
-        fill=BLACK,
-    )
-
-    draw_centered_text(
-        draw,
-        (x, y, x + 48, y + 48),
-        str(number),
-        get_font(29, True),
-        WHITE,
-    )
-
-
-def draw_dashed_line(
-    draw,
-    start,
-    end,
-    dash_length=10,
-    gap=8,
-    fill=GRAY,
-    width=2,
-):
-    x1, y1 = start
-    x2, y2 = end
-
-    if abs(x2 - x1) >= abs(y2 - y1):
-        current = x1
-
-        while current < x2:
-            draw.line(
-                (
-                    current,
-                    y1,
-                    min(current + dash_length, x2),
-                    y2,
-                ),
-                fill=fill,
-                width=width,
-            )
-            current += dash_length + gap
-
-    else:
-        current = y1
-
-        while current < y2:
-            draw.line(
-                (
-                    x1,
-                    current,
-                    x2,
-                    min(current + dash_length, y2),
-                ),
-                fill=fill,
-                width=width,
-            )
-            current += dash_length + gap
-
-
-def draw_tracing_text(
-    image,
-    position,
-    text,
-    size,
-    spacing=6,
-):
-    x, y = position
-    tracing_font = get_font(size, True)
-
-    mask = Image.new("L", image.size, 0)
-    mask_draw = ImageDraw.Draw(mask)
-
-    mask_draw.text(
-        (x, y),
-        str(text),
-        font=tracing_font,
-        fill=255,
-        stroke_width=1,
-        stroke_fill=255,
-    )
-
-    outline = mask.filter(ImageFilter.FIND_EDGES)
-    output_draw = ImageDraw.Draw(image)
-
-    bounds = mask_draw.textbbox(
-        (x, y),
-        str(text),
-        font=tracing_font,
-    )
-
-    left = max(0, bounds[0] - 5)
-    top = max(0, bounds[1] - 5)
-    right = min(image.width, bounds[2] + 5)
-    bottom = min(image.height, bounds[3] + 5)
-
-    outline_pixels = outline.load()
-
-    for py in range(top, bottom, spacing):
-        for px in range(left, right, spacing):
-            found = False
-
-            for check_y in range(
-                py,
-                min(py + spacing, bottom),
-            ):
-                for check_x in range(
-                    px,
-                    min(px + spacing, right),
-                ):
-                    if outline_pixels[check_x, check_y] > 25:
-                        found = True
-                        break
-
-                if found:
-                    break
-
-            if found:
-                radius = 2
-
-                output_draw.ellipse(
-                    (
-                        px - radius,
-                        py - radius,
-                        px + radius,
-                        py + radius,
-                    ),
-                    fill=BLACK,
-                )
-
-
-def paste_icon(page, icon, box, padding=10):
-    """วางภาพให้อยู่ในกรอบอย่างพอดี ไม่ยืด ไม่ครอป และไม่ชนขอบ."""
-    x1, y1, x2, y2 = [int(v) for v in box]
-    available_width = max(1, x2 - x1 - padding * 2)
-    available_height = max(1, y2 - y1 - padding * 2)
-    fitted = icon.convert("RGBA").copy()
-    fitted.thumbnail((available_width, available_height), Image.Resampling.LANCZOS)
-    x = x1 + (x2 - x1 - fitted.width) // 2
-    y = y1 + (y2 - y1 - fitted.height) // 2
-    page.paste(fitted, (x, y), fitted)
-
-
-# =========================================================
-# เครื่องมือวาดภาพความละเอียดสูง
-# =========================================================
-
-ICON_SIZE = 600
-ICON_LINE = 12
-
-
-def new_icon_canvas():
-    return Image.new(
-        "RGBA",
-        (ICON_SIZE, ICON_SIZE),
-        (255, 255, 255, 0),
-    )
-
-
-def eye(draw, x, y, radius=10):
-    draw.ellipse(
-        (
-            x - radius,
-            y - radius,
-            x + radius,
-            y + radius,
-        ),
-        fill=BLACK,
-    )
-
-
-def smile(draw, box):
-    draw.arc(
-        box,
-        start=10,
-        end=170,
-        fill=BLACK,
-        width=8,
-    )
-
-
-def draw_cat_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.arc(
-        (390, 295, 565, 535),
-        start=255,
-        end=95,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (185, 300, 425, 540),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.polygon(
-        [(170, 160), (155, 35), (260, 115)],
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line(
-        [(170, 160), (155, 35), (260, 115)],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    draw.polygon(
-        [(340, 110), (460, 40), (430, 175)],
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line(
-        [(340, 110), (460, 40), (430, 175)],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    draw.ellipse(
-        (125, 90, 475, 390),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    eye(draw, 235, 225, 13)
-    eye(draw, 365, 225, 13)
-    draw.polygon(
-        [(300, 260), (282, 280), (318, 280)],
-        fill=BLACK,
-    )
-    draw.arc(
-        (260, 265, 302, 320),
-        0,
-        100,
-        fill=BLACK,
-        width=7,
-    )
-    draw.arc(
-        (298, 265, 340, 320),
-        80,
-        180,
-        fill=BLACK,
-        width=7,
-    )
-    for offset in [-28, 0, 28]:
-        draw.line(
-            (195, 280 + offset, 95, 260 + offset),
-            fill=BLACK,
-            width=6,
-        )
-        draw.line(
-            (405, 280 + offset, 505, 260 + offset),
-            fill=BLACK,
-            width=6,
-        )
-    draw.arc(
-        (190, 455, 300, 560),
-        180,
-        360,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.arc(
-        (310, 455, 420, 560),
-        180,
-        360,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    return image
-
-
-def draw_dog_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.ellipse(
-        (80, 100, 225, 335),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (375, 100, 520, 335),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (185, 305, 415, 540),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (125, 85, 475, 390),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (300, 155, 405, 270),
-        fill=WHITE,
-        outline=BLACK,
-        width=8,
-    )
-    eye(draw, 220, 225, 13)
-    eye(draw, 350, 225, 13)
-    draw.ellipse(
-        (270, 270, 330, 315),
-        fill=BLACK,
-    )
-    smile(draw, (245, 295, 300, 350))
-    smile(draw, (300, 295, 355, 350))
-    draw.line(
-        (190, 365, 410, 365),
-        fill=BLACK,
-        width=14,
-    )
-    draw.ellipse(
-        (275, 355, 325, 405),
-        fill=WHITE,
-        outline=BLACK,
-        width=7,
-    )
-    draw.arc(
-        (195, 455, 295, 555),
-        180,
-        360,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.arc(
-        (305, 455, 405, 555),
-        180,
-        360,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    return image
-
-
-def draw_rabbit_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.ellipse(
-        (170, 20, 275, 260),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (325, 20, 430, 260),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (185, 330, 415, 555),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (130, 180, 470, 455),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    eye(draw, 235, 305, 12)
-    eye(draw, 365, 305, 12)
-    draw.polygon(
-        [(300, 335), (280, 355), (320, 355)],
-        fill=BLACK,
-    )
-    smile(draw, (255, 345, 303, 390))
-    smile(draw, (298, 345, 346, 390))
-    return image
-
-
-def draw_fish_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.polygon(
-        [(430, 300), (560, 190), (540, 300), (560, 410)],
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line(
-        [(430, 300), (560, 190), (540, 300), (560, 410)],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    draw.ellipse(
-        (65, 145, 470, 455),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.polygon(
-        [(280, 325), (360, 430), (220, 395)],
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line(
-        [(280, 325), (360, 430), (220, 395)],
-        fill=BLACK,
-        width=9,
-        joint="curve",
-    )
-    eye(draw, 165, 255, 14)
-    return image
-
-
-def draw_apple_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.line(
-        (305, 145, 320, 55),
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (305, 55, 470, 145),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (95, 140, 340, 520),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (260, 140, 505, 520),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (150, 145, 450, 505),
-        fill=WHITE,
-    )
-    draw.arc(
-        (95, 140, 340, 520),
-        80,
-        280,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.arc(
-        (260, 140, 505, 520),
-        260,
-        100,
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    eye(draw, 235, 320, 12)
-    eye(draw, 365, 320, 12)
-    smile(draw, (255, 320, 345, 400))
-    return image
-
-
-def draw_orange_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.ellipse(
-        (105, 130, 495, 530),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.line(
-        (300, 140, 320, 65),
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (315, 50, 475, 135),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    eye(draw, 235, 320, 12)
-    eye(draw, 365, 320, 12)
-    smile(draw, (255, 320, 345, 400))
-    return image
-
-
-def draw_strawberry_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.polygon(
-        [
-            (145, 155),
-            (455, 155),
-            (410, 350),
-            (300, 545),
-            (190, 350),
-        ],
-        fill=WHITE,
-    )
-    draw.line(
-        [
-            (145, 155),
-            (455, 155),
-            (410, 350),
-            (300, 545),
-            (190, 350),
-            (145, 155),
-        ],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    return image
-
-
-def draw_pear_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.line(
-        (305, 140, 325, 55),
-        fill=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (320, 55, 470, 135),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (205, 115, 395, 340),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (110, 265, 490, 535),
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.ellipse(
-        (180, 220, 420, 410),
-        fill=WHITE,
-    )
-    eye(draw, 240, 350, 11)
-    eye(draw, 360, 350, 11)
-    smile(draw, (260, 350, 340, 420))
-    return image
-
-
-def draw_pencil_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    body = [
-        (100, 420),
-        (370, 150),
-        (465, 245),
-        (195, 515),
-    ]
-    draw.polygon(
-        body,
-        fill=WHITE,
-        outline=BLACK,
-    )
-    draw.line(
-        body + [body[0]],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    return image
-
-
-def draw_book_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.polygon(
-        [
-            (70, 130),
-            (290, 175),
-            (290, 510),
-            (70, 465),
-        ],
-        fill=WHITE,
-    )
-    draw.line(
-        [
-            (70, 130),
-            (290, 175),
-            (290, 510),
-            (70, 465),
-            (70, 130),
-        ],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    draw.polygon(
-        [
-            (290, 175),
-            (530, 130),
-            (530, 465),
-            (290, 510),
-        ],
-        fill=WHITE,
-    )
-    draw.line(
-        [
-            (290, 175),
-            (530, 130),
-            (530, 465),
-            (290, 510),
-            (290, 175),
-        ],
-        fill=BLACK,
-        width=ICON_LINE,
-        joint="curve",
-    )
-    return image
-
-
-def draw_backpack_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    draw.rounded_rectangle(
-        (120, 120, 480, 540),
-        radius=100,
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    return image
-
-
-def draw_ball_icon():
-    image = new_icon_canvas()
-    draw = ImageDraw.Draw(image)
-
-    circle = (85, 85, 515, 515)
-    draw.ellipse(
-        circle,
-        fill=WHITE,
-        outline=BLACK,
-        width=ICON_LINE,
-    )
-    draw.arc(
-        circle,
-        35,
-        145,
-        fill=BLACK,
-        width=10,
-    )
-    draw.arc(
-        circle,
-        215,
-        325,
-        fill=BLACK,
-        width=10,
-    )
-    return image
-
-
-
-def _clean_item_name(path):
-    """ใช้ชื่อไฟล์เป็นชื่อภาพ/คำศัพท์ โดยตัดนามสกุลออกและแทน _ - ด้วยช่องว่าง."""
-    return re.sub(r"\s+", " ", path.stem.replace("_", " ").replace("-", " ")).strip()
-
-
-def _uploaded_asset_store():
-    """คลังภาพที่อัปโหลดในเซสชันปัจจุบัน (ไม่หายเมื่อเปลี่ยนแท็บ แต่ไม่ใช่คลังถาวร)."""
-    if "uploaded_assets" not in st.session_state:
-        st.session_state["uploaded_assets"] = {"Animals": {}, "Fruits": {}, "Vehicles": {}, "Objects": {}, "General": {}}
-    return st.session_state["uploaded_assets"]
-
-
-def _normalise_asset_key(value):
-    return re.sub(r"[^a-z0-9]+", "", str(value).lower())
-
-
-def _uploaded_asset_names(category):
-    store = _uploaded_asset_store()
-    names = []
-    for group in (category, "General"):
-        names.extend(store.get(group, {}).keys())
-    return names
-
-
-def _find_uploaded_image(name):
-    target = _normalise_asset_key(name)
-    store = _uploaded_asset_store()
-    for group in ("Animals", "Fruits", "Vehicles", "Objects", "General"):
-        for label, raw in store.get(group, {}).items():
-            if _normalise_asset_key(label) == target:
-                try:
-                    with Image.open(io.BytesIO(raw)) as source:
-                        return source.convert("RGBA").copy()
-                except Exception:
-                    continue
-    return None
-
-
-def get_local_items(category):
-    """อ่านชื่อและไฟล์ภาพจาก assets/<category>; หากไม่มีให้ใช้คำศัพท์สำรอง."""
-    folder_map = {
-        "Animals": ("animals", "Animals"),
-        "Fruits": ("fruits", "Fruits"),
-        "Vehicles": ("vehicles", "Vehicles"),
-        "Objects": ("objects", "Objects"),
-    }
-    items = []
-    for folder_name in folder_map.get(category, ()):
-        folder = Path("assets") / folder_name
-        if folder.is_dir():
-            for file_path in folder.iterdir():
-                if file_path.is_file() and file_path.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS:
-                    items.append(_clean_item_name(file_path))
-    items.extend(_uploaded_asset_names(category))
-    # ใช้ภาพที่ผู้ใช้อัปโหลดร่วมกับคลังคำศัพท์เริ่มต้น เพื่อให้เลือกธีมได้หลากหลาย
-    return sorted(set(items)) if items else list(CATEGORY_TERMS.get(category, []))
-
-
-def get_web_items(category):
-    if category == "Mixed":
-        return (CATEGORY_TERMS["Animals"] + CATEGORY_TERMS["Fruits"] +
-                CATEGORY_TERMS["Vehicles"] + CATEGORY_TERMS["Objects"])
-    return list(CATEGORY_TERMS.get(category, []))
-
-
-# ภาพวาดสำรองที่มีอยู่ในไฟล์นี้ (คำศัพท์อื่นใช้ภาพลูกบอลเป็น fallback)
-ICON_FUNCTIONS = {
-    "cat": draw_cat_icon, "dog": draw_dog_icon, "rabbit": draw_rabbit_icon,
-    "fish": draw_fish_icon, "apple": draw_apple_icon, "orange": draw_orange_icon,
-    "strawberry": draw_strawberry_icon, "pear": draw_pear_icon,
-    "pencil": draw_pencil_icon, "book": draw_book_icon,
-    "backpack": draw_backpack_icon, "ball": draw_ball_icon,
-}
-
-def _find_local_image(name):
-    target = re.sub(r"[^a-z0-9]+", "", str(name).lower())
-    for folder in (Path("assets/animals"), Path("assets/fruits"),
-                   Path("assets/vehicles"), Path("assets/objects"), Path("assets/images")):
-        if folder.is_dir():
-            for path in folder.iterdir():
-                if path.is_file() and path.suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS:
-                    stem = re.sub(r"[^a-z0-9]+", "", _clean_item_name(path).lower())
-                    if stem == target:
-                        return path
-    return None
-
-def create_icon(name, output_size=260):
-    # 1) ใช้ภาพที่อัปโหลดผ่านหน้าแอปก่อน
-    uploaded_icon = _find_uploaded_image(name)
-    if uploaded_icon is not None:
-        uploaded_icon.thumbnail((output_size, output_size), Image.Resampling.LANCZOS)
-        return uploaded_icon
-
-    # 2) ใช้ภาพในโฟลเดอร์ assets ของ GitHub
-    local_path = _find_local_image(name)
-    if local_path is not None:
-        try:
-            with Image.open(local_path) as source:
-                icon = source.convert("RGBA")
-                icon.thumbnail((output_size, output_size), Image.Resampling.LANCZOS)
-                return icon.copy()
-        except Exception:
-            pass
-
-    # 3) ค้นภาพจากผู้ให้บริการเว็บและ cache
-    icon = _get_web_image(str(name), output_size)
-    if icon is not None:
-        return icon
-
-    # 4) ใช้ภาพวาดสำรองในตัวโปรแกรม
-    function = ICON_FUNCTIONS.get(str(name).lower(), draw_ball_icon)
-    icon = function()
-    icon.thumbnail((output_size, output_size), Image.Resampling.LANCZOS)
-    return icon
-
-
-VOCABULARY = {
-    "Animals": get_web_items("Animals"),
-    "Fruits": get_web_items("Fruits"),
-    "Vehicles": get_web_items("Vehicles"),
-    "Objects": get_web_items("Objects"),
-}
-VOCABULARY["Mixed"] = get_web_items("Mixed")
-
-
-# =========================================================
-# ส่วนหัวและส่วนท้าย
-# =========================================================
-
-def draw_header(page, draw, brand_name, title, subtitle):
-    draw.text(
-        (50, 38),
-        brand_name,
-        font=get_font(47, True),
-        fill=BLACK,
-    )
-    draw.text(
-        (90, 98),
-        "— Learning —",
-        font=get_font(25, True),
-        fill=BLACK,
-    )
-
-    rounded_panel(draw, (490, 32, 940, 162), radius=28, width=4)
-    draw.text((515, 58), "Name:", font=get_font(26, True), fill=BLACK)
-    draw.line((610, 91, 900, 91), fill=BLACK, width=2)
-    draw.text((515, 108), "Date:", font=get_font(26, True), fill=BLACK)
-    draw.line((610, 141, 900, 141), fill=BLACK, width=2)
-
-    mascot = create_icon("cat", 200)
-    paste_icon(page, mascot, (990, 10, 1210, 195))
-
-    draw_centered_text(
-        draw,
-        (285, 170, 970, 280),
-        title,
-        get_font(78, True),
-    )
-    draw_centered_text(
-        draw,
-        (270, 275, 985, 340),
-        subtitle,
-        get_font(36, True),
-    )
-
-
-def draw_footer(page, draw, page_number, total_pages):
-    mascot = create_icon("rabbit", 155)
-    paste_icon(page, mascot, (1015, 1510, 1195, 1670))
-
-    footer = (
-        f"Small Steps • Big Dreams   |   "
-        f"Page {page_number} of {total_pages}"
-    )
-    draw_centered_text(
-        draw,
-        (190, 1670, 1050, 1730),
-        footer,
-        get_font(23, True),
-    )
-
-
-# =========================================================
-# กิจกรรมภาษาอังกฤษ
-# =========================================================
-
-def create_english_page(
-    brand_name,
-    custom_title,
-    pool,
-    selected_letter,
-    page_number,
-    total_pages,
-    rotate_letters,
-):
-    page = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), WHITE)
-    draw = ImageDraw.Draw(page)
-
-    available_letters = sorted(
-        set(word[0].upper() for word in pool)
-    )
-    if rotate_letters:
-        letter = available_letters[
-            (page_number - 1) % len(available_letters)
-        ]
-    else:
-        letter = selected_letter.upper()
-
-    rng = random.Random(page_number * 101)
-    matching = [i for i in pool if i[0].upper() == letter]
-    if not matching:
-        matching = [
-            i for i in VOCABULARY["Mixed"] if i[0].upper() == letter
-        ]
-    focus_word = rng.choice(matching) if matching else rng.choice(pool)
-
-    distractors = [
-        i for i in VOCABULARY["Mixed"] if i[0].upper() != letter
-    ]
-    rng.shuffle(distractors)
-    picture_items = [focus_word] + distractors[:5]
-    rng.shuffle(picture_items)
-
-    title = custom_title.strip() or "Alphabet Adventure"
-    subtitle = f"Let's learn the letter {letter}!"
-    draw_header(page, draw, brand_name, title, subtitle)
-
-    rounded_panel(draw, (48, 195, 270, 340), radius=55, width=4)
-    draw_centered_text(
-        draw,
-        (48, 195, 270, 340),
-        f"{letter} is for...",
-        get_font(29, True),
-    )
-    draw_tracing_text(page, (1020, 190), letter, 125, spacing=6)
-
-    # กิจกรรม 1
-    rounded_panel(draw, (40, 365, 610, 845), radius=24, width=4)
-    activity_badge(draw, 55, 380, 1)
-    draw.text(
-        (115, 385),
-        f"Trace the letter {letter}.",
-        font=get_font(28, True),
-        fill=BLACK,
-    )
-    for line_y in [455, 610, 630, 785]:
-        draw_dashed_line(draw, (65, line_y), (585, line_y))
-
-    for x, y in [
-        (85, 465),
-        (225, 465),
-        (365, 465),
-        (495, 465),
-        (85, 640),
-        (225, 640),
-        (365, 640),
-        (495, 640),
-    ]:
-        draw_tracing_text(page, (x, y), letter, 100, spacing=5)
-
-    # กิจกรรม 2
-    rounded_panel(draw, (630, 365, 1200, 845), radius=24, width=4)
-    activity_badge(draw, 645, 380, 2)
-    draw.text(
-        (705, 385),
-        f"Color picture(s) that start with {letter}.",
-        font=get_font(22, True),
-        fill=BLACK,
-    )
-
-    for word, box in zip(
-        picture_items,
-        [
-            (650, 455, 825, 635),
-            (835, 455, 1010, 635),
-            (1020, 455, 1190, 635),
-            (650, 640, 825, 820),
-            (835, 640, 1010, 820),
-            (1020, 640, 1190, 820),
-        ],
-    ):
-        icon = create_icon(word, 125)
-        paste_icon(page, icon, (box[0] + 15, box[1], box[2] - 15, box[3] - 38))
-        draw_centered_text(
-            draw,
-            (box[0], box[3] - 42, box[2], box[3]),
-            word,
-            get_font(20, True),
-        )
-
-    # กิจกรรม 3
-    rounded_panel(draw, (40, 865, 610, 1335), radius=24, width=4)
-    activity_badge(draw, 55, 880, 3)
-    draw.text(
-        (115, 885),
-        "Match the pictures to the words.",
-        font=get_font(24, True),
-        fill=BLACK,
-    )
-
-    matching_items = rng.sample(VOCABULARY["Mixed"], 4)
-    matching_words = list(matching_items)
-    rng.shuffle(matching_words)
-
-    for index, item in enumerate(matching_items):
-        row_y = 955 + index * 88
-        icon = create_icon(item, 88)
-        paste_icon(page, icon, (65, row_y, 205, row_y + 78))
-        draw.ellipse((250, row_y + 34, 262, row_y + 46), fill=BLACK)
-        draw.ellipse((390, row_y + 34, 402, row_y + 46), fill=BLACK)
-        rounded_panel(draw, (425, row_y + 5, 585, row_y + 75), radius=14, width=3)
-        draw_centered_text(
-            draw,
-            (425, row_y + 5, 585, row_y + 75),
-            matching_words[index],
-            get_font(20, True),
-        )
-
-    # กิจกรรม 4
-    rounded_panel(draw, (630, 865, 1200, 1335), radius=24, width=4)
-    activity_badge(draw, 645, 880, 4)
-    draw.text(
-        (705, 885),
-        f"Circle the {letter} and {letter.lower()}.",
-        font=get_font(27, True),
-        fill=BLACK,
-    )
-
-    distractor_letters = [
-        c
-        for c in string.ascii_letters
-        if c.lower() != letter.lower()
-    ]
-    choices = [letter] * 4 + [letter.lower()] * 4 + rng.sample(distractor_letters, 12)
-    rng.shuffle(choices)
-
-    for index, character in enumerate(choices):
-        row, column = index // 5, index % 5
-        x, y = 675 + column * 105, 975 + row * 78
-        draw_centered_text(
-            draw,
-            (x, y, x + 75, y + 65),
-            character,
-            get_font(43, True),
-        )
-
-    # กิจกรรม 5
-    rounded_panel(draw, (40, 1355, 990, 1658), radius=24, width=4)
-    activity_badge(draw, 55, 1370, 5)
-    draw.text((115, 1375), "Write the word.", font=get_font(28, True), fill=BLACK)
-    focus_icon = create_icon(focus_word, 180)
-    paste_icon(page, focus_icon, (65, 1450, 230, 1625))
-    draw.line((250, 1465, 950, 1465), fill=GRAY, width=2)
-    draw_dashed_line(draw, (250, 1530), (950, 1530))
-    draw.line((250, 1600, 950, 1600), fill=GRAY, width=2)
-    draw.text((285, 1480), focus_word, font=get_font(56, True), fill=(185, 185, 185))
-
-    draw_footer(page, draw, page_number, total_pages)
-    return page
-
-
-# =========================================================
-# กิจกรรมคณิตศาสตร์
-# =========================================================
-
-def create_math_page(
-    brand_name,
-    custom_title,
-    pool,
-    start_number,
-    page_number,
-    total_pages,
-    rotate_numbers,
-):
-    page = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), WHITE)
-    draw = ImageDraw.Draw(page)
-
-    if rotate_numbers:
-        target_number = ((start_number + page_number - 2) % 10) + 1
-    else:
-        target_number = start_number
-
-    rng = random.Random(page_number * 503)
-    focus_word = rng.choice(pool)
-
-    title = custom_title.strip() or "Number Adventure"
-    subtitle = f"Let's learn the number {target_number}!"
-    draw_header(page, draw, brand_name, title, subtitle)
-
-    rounded_panel(draw, (48, 195, 270, 340), radius=55, width=4)
-    draw_centered_text(
-        draw,
-        (48, 195, 270, 340),
-        f"Count to {target_number}",
-        get_font(29, True),
-    )
-    draw_tracing_text(page, (1020, 190), str(target_number), 125, spacing=6)
-
-    # กิจกรรม 1
-    rounded_panel(draw, (40, 365, 610, 845), radius=24, width=4)
-    activity_badge(draw, 55, 380, 1)
-    draw.text(
-        (115, 385),
-        f"Trace the number {target_number}.",
-        font=get_font(28, True),
-        fill=BLACK,
-    )
-    for line_y in [455, 610, 630, 785]:
-        draw_dashed_line(draw, (65, line_y), (585, line_y))
-
-    for position in [
-        (100, 465),
-        (260, 465),
-        (420, 465),
-        (100, 640),
-        (260, 640),
-        (420, 640),
-    ]:
-        draw_tracing_text(page, position, str(target_number), 105, spacing=5)
-
-    # กิจกรรม 2
-    rounded_panel(draw, (630, 365, 1200, 845), radius=24, width=4)
-    activity_badge(draw, 645, 380, 2)
-    draw.text(
-        (705, 385),
-        "Count the pictures and write the number.",
-        font=get_font(21, True),
-        fill=BLACK,
-    )
-
-    count_values = rng.sample(range(1, 7), 3)
-    for row_index, count in enumerate(count_values):
-        y = 465 + row_index * 118
-        item = rng.choice(pool)
-        for icon_index in range(count):
-            icon = create_icon(item, 60)
-            x = 660 + icon_index * 65
-            paste_icon(page, icon, (x, y, x + 58, y + 65))
-        draw.text((1080, y + 10), "=", font=get_font(34, True), fill=BLACK)
-        draw.rounded_rectangle((1130, y, 1180, y + 55), radius=8, outline=BLACK, width=3)
-
-    # กิจกรรม 3
-    rounded_panel(draw, (40, 865, 610, 1335), radius=24, width=4)
-    activity_badge(draw, 55, 880, 3)
-    draw.text(
-        (115, 885),
-        "Match each group to the number.",
-        font=get_font(24, True),
-        fill=BLACK,
-    )
-
-    quantities = rng.sample(range(1, 6), 4)
-    number_choices = list(quantities)
-    rng.shuffle(number_choices)
-
-    for index, quantity in enumerate(quantities):
-        row_y = 960 + index * 88
-        item = rng.choice(pool)
-        for icon_index in range(quantity):
-            icon = create_icon(item, 44)
-            x = 65 + icon_index * 40
-            paste_icon(page, icon, (x, row_y, x + 40, row_y + 55))
-        draw.ellipse((280, row_y + 25, 292, row_y + 37), fill=BLACK)
-        draw.ellipse((390, row_y + 25, 402, row_y + 37), fill=BLACK)
-        rounded_panel(draw, (445, row_y, 565, row_y + 65), radius=14, width=3)
-        draw_centered_text(
-            draw,
-            (445, row_y, 565, row_y + 65),
-            number_choices[index],
-            get_font(31, True),
-        )
-
-    # กิจกรรม 4
-    rounded_panel(draw, (630, 865, 1200, 1335), radius=24, width=4)
-    activity_badge(draw, 645, 880, 4)
-    draw.text(
-        (705, 885),
-        f"Circle every number {target_number}.",
-        font=get_font(27, True),
-        fill=BLACK,
-    )
-
-    choices = [target_number] * 8
-    while len(choices) < 20:
-        val = rng.randint(1, 10)
-        if val != target_number:
-            choices.append(val)
-    rng.shuffle(choices)
-
-    for index, value in enumerate(choices):
-        row, column = index // 5, index % 5
-        x, y = 675 + column * 105, 975 + row * 78
-        draw_centered_text(
-            draw,
-            (x, y, x + 75, y + 65),
-            value,
-            get_font(43, True),
-        )
-
-    # กิจกรรม 5
-    rounded_panel(draw, (40, 1355, 990, 1658), radius=24, width=4)
-    activity_badge(draw, 55, 1370, 5)
-    draw.text((115, 1375), "Write the number.", font=get_font(28, True), fill=BLACK)
-    focus_icon = create_icon(focus_word, 150)
-    for index in range(min(target_number, 5)):
-        x = 65 + index * 70
-        paste_icon(page, focus_icon.copy(), (x, 1465, x + 65, 1540))
-
-    draw.line((430, 1465, 950, 1465), fill=GRAY, width=2)
-    draw_dashed_line(draw, (430, 1530), (950, 1530))
-    draw.line((430, 1600, 950, 1600), fill=GRAY, width=2)
-    draw.text((480, 1480), str(target_number), font=get_font(70, True), fill=(185, 185, 185))
-
-    draw_footer(page, draw, page_number, total_pages)
-    return page
-
-
-# =========================================================
-# ควบคุมการสร้างหน้า
-# =========================================================
-
-def build_page(
-    subject,
-    brand_name,
-    custom_title,
-    category,
-    selected_letter,
-    start_number,
-    page_number,
-    total_pages,
-    rotate_content,
-    difficulty="Within 20",
-    artwork_mode="Black & White",
-):
-    if subject == "Math Detectives":
-        detective_page, _case = create_detective_page(brand_name, custom_title, category, page_number, total_pages, difficulty, artwork_mode)
-        return detective_page
-    # อ่านภาพจากโฟลเดอร์ใหม่ทุกครั้ง เพื่อให้เพิ่มภาพแล้วใช้งานได้ทันที
-    VOCABULARY["Animals"] = get_local_items("Animals")
-    VOCABULARY["Fruits"] = get_local_items("Fruits")
-    VOCABULARY["Vehicles"] = get_local_items("Vehicles")
-    VOCABULARY["Objects"] = get_local_items("Objects")
-    VOCABULARY["Mixed"] = (VOCABULARY["Animals"] + VOCABULARY["Fruits"] + VOCABULARY["Vehicles"] + VOCABULARY["Objects"])
-    pool = VOCABULARY.get(category, [])
-    if not pool:
-        pool = VOCABULARY["Mixed"]
-    if subject == "English - Alphabet":
-        return create_english_page(
-            brand_name,
-            custom_title,
-            pool,
-            selected_letter,
-            page_number,
-            total_pages,
-            rotate_content,
-        )
-    return create_math_page(
-        brand_name,
-        custom_title,
-        pool,
-        start_number,
-        page_number,
-        total_pages,
-        rotate_content,
-    )
-
-
-
-# =========================================================
-# V4.2 — Math Detectives engine (clue-driven, validated)
-# =========================================================
-DETECTIVE_POOLS = {
-    "Animals": [("cows", "chickens", "ducks"), ("cats", "dogs", "rabbits"), ("lions", "zebras", "monkeys"), ("fish", "frogs", "turtles")],
-    "Fruits": [("apples", "oranges", "bananas"), ("pears", "peaches", "plums"), ("grapes", "cherries", "strawberries"), ("lemons", "limes", "mangos")],
-    "Vehicles": [("cars", "buses", "trucks"), ("bikes", "scooters", "cars"), ("trains", "buses", "taxis"), ("boats", "ships", "canoes")],
-    "Objects": [("pencils", "pens", "erasers"), ("cups", "plates", "bowls"), ("books", "magazines", "newspapers"), ("balls", "dolls", "blocks")],
-    "Mixed": [("cookies", "cupcakes", "donuts"), ("stars", "planets", "moons"), ("trees", "flowers", "mushrooms"), ("seashells", "crabs", "starfish")]
-}
-
-
-def make_detective_case(page_number, category="Mixed", difficulty="Within 20"):
-    """สร้างโจทย์แบบมีความสัมพันธ์ทางคณิตศาสตร์ และตรวจสอบคำตอบก่อนส่งไปวาด"""
-    rng = random.Random(8400 + int(page_number) * 7919)
-    pool = DETECTIVE_POOLS.get(category, DETECTIVE_POOLS["Mixed"])
-    names = rng.choice(pool)
-    max_base = 20 if difficulty == "Within 20" else 10
-    base = rng.randint(4, max_base)
-    d1 = rng.randint(1, min(5, max(1, max_base - base)))
-    second = base + d1
-    d2 = rng.randint(1, min(5, max(1, second - 1)))
-    third = second - d2
-    values = [base, second, third]
-    assert 1 <= third <= second <= max_base and second > base
-    assert second == base + d1 and third == second - d2
-    return {
-        "items": names, "values": values, "delta1": d1, "delta2": d2,
-        "total": sum(values), "difficulty": difficulty,
-    }
-
-
-def create_detective_page(brand_name, custom_title, category, page_number, total_pages, difficulty="Within 20", artwork_mode="Black & White"):
-    page = Image.new("RGB", (PAGE_WIDTH, PAGE_HEIGHT), (255, 253, 246))
-    draw = ImageDraw.Draw(page)
-    case = make_detective_case(page_number, category, difficulty)
-    a, b, c = case["items"]
-    va, vb, vc = case["values"]
-    title = custom_title.strip() or "Math Detectives"
-    # Header with detective theme
-    draw.rounded_rectangle((35, 28, 1205, 330), radius=32, fill=(255, 255, 255), outline=BLACK, width=5)
-    draw.rounded_rectangle((55, 48, 245, 112), radius=16, fill=BLACK)
-    draw_centered_text(draw, (55, 48, 245, 112), f"CASE #{page_number}", get_font(32, True), WHITE)
-    draw_centered_text(draw, (270, 38, 1000, 160), title.upper(), get_font(76, True))
-    draw_centered_text(draw, (190, 170, 1050, 230), "Read the clues carefully and solve the mystery!", get_font(31, True))
-    draw.text((880, 65), "Name:", font=get_font(25, True), fill=BLACK)
-    draw.line((970, 100, 1170, 100), fill=BLACK, width=2)
-    draw.text((880, 125), "Date:", font=get_font(25, True), fill=BLACK)
-    draw.line((970, 160, 1170, 160), fill=BLACK, width=2)
-    # panels
-    rounded_panel(draw, (45, 365, 610, 1435), radius=30, width=5)
-    rounded_panel(draw, (635, 365, 1195, 1435), radius=30, width=5)
-    draw.rounded_rectangle((165, 340, 490, 415), radius=20, fill=(70, 49, 29), outline=BLACK, width=2)
-    draw_centered_text(draw, (165, 340, 490, 415), "THE CLUES", get_font(37, True), WHITE)
-    draw.rounded_rectangle((760, 340, 1070, 415), radius=20, fill=(245, 207, 110), outline=BLACK, width=2)
-    draw_centered_text(draw, (760, 340, 1070, 415), "THE MYSTERY", get_font(35, True))
-    clue_texts = [f"There are {va} {a}.", f"There are {case['delta1']} more {b} than {a}.", f"There are {case['delta2']} less {c} than {b}."]
-    clue_y = [475, 790, 1105]
-    for i, (txt, y, word) in enumerate(zip(clue_texts, clue_y, case["items"])):
-        activity_badge(draw, 75, y+15, i+1)
-        icon = create_icon(word.rstrip('s'), 155)
-        paste_icon(page, icon, (145, y-10, 310, y+190))
-        # wrapped clue text
-        words=txt.split(); lines=[]; current=''
-        for w in words:
-            test=(current+' '+w).strip()
-            if draw.textbbox((0,0),test,font=get_font(31,True))[2] > 260 and current:
-                lines.append(current); current=w
-            else: current=test
-        if current: lines.append(current)
-        for j,line in enumerate(lines[:4]): draw.text((325,y+22+j*48),line,font=get_font(30,True),fill=BLACK)
-        if i < 2: draw_dashed_line(draw,(75,y+260),(575,y+260),dash_length=12,gap=9,width=3)
-    questions=[f"How many {b} are there?",f"How many {c} are there?","How many in all?"]
-    answer_values=[vb,vc,case['total']]
-    for i,(q,y,val) in enumerate(zip(questions,[485,790,1095],answer_values)):
-        draw.ellipse((675,y+8,735,y+68),fill=(245,207,110),outline=BLACK,width=3)
-        draw_centered_text(draw,(675,y+8,735,y+68),str(i+1),get_font(32,True))
-        # question wrap
-        qwords=q.split(); lines=[]; current=''
-        for w in qwords:
-            test=(current+' '+w).strip()
-            if draw.textbbox((0,0),test,font=get_font(30,True))[2] > 250 and current:
-                lines.append(current); current=w
-            else: current=test
-        if current: lines.append(current)
-        for j,line in enumerate(lines): draw.text((755,y+4+j*48),line,font=get_font(30,True),fill=BLACK)
-        draw.rounded_rectangle((1035,y-5,1155,y+125),radius=20,outline=BLACK,width=3)
-        draw_dashed_line(draw,(650,y+165),(1175,y+165),dash_length=12,gap=8,width=2)
-        draw.text((1040,y+132),"answer",font=get_font(20,True),fill=BLACK)
-    # Detective tip footer
-    draw.rounded_rectangle((75,1480,1165,1665),radius=24,fill=(255,255,255),outline=BLACK,width=3)
-    draw.text((115,1500),"DETECTIVE TIP",font=get_font(31,True),fill=BLACK)
-    draw.text((115,1550),"Read each clue carefully. Use the information to find the missing numbers!",font=get_font(25,True),fill=BLACK)
-    draw_centered_text(draw,(790,1600,1135,1650),f"{brand_name}",get_font(24,True))
-    draw_centered_text(draw,(250,1680,1000,1730),f"Math Detectives  •  Case {page_number} of {total_pages}",get_font(23,True))
-    return page, case
-
-
-def create_detective_answer_key(brand_name, custom_title, category, total_pages, difficulty="Within 20"):
-    """สร้างเฉลยหลายหน้า รองรับชุดใบงานได้ถึง 200 หน้า"""
-    pages=[]
-    for batch_start in range(1, total_pages + 1, 30):
-        page=Image.new("RGB",(PAGE_WIDTH,PAGE_HEIGHT),WHITE); draw=ImageDraw.Draw(page)
-        draw_centered_text(draw,(70,45,1170,155),"MATH DETECTIVES — ANSWER KEY",get_font(54,True))
-        draw_centered_text(draw,(100,155,1140,220),brand_name,get_font(28,True))
-        headers=["CASE","QUESTION 1","QUESTION 2","TOTAL"]
-        xs=[80,300,560,820,1150]
-        for i,h in enumerate(headers):
-            draw.rectangle((xs[i],270,xs[i+1],345),outline=BLACK,width=3,fill=(245,235,210))
-            draw_centered_text(draw,(xs[i],270,xs[i+1],345),h,get_font(23,True))
-        batch_end=min(total_pages,batch_start+29)
-        for row,n in enumerate(range(batch_start,batch_end+1)):
-            case=make_detective_case(n,category,difficulty); top=350+row*42
-            vals=[str(n),str(case['values'][1]),str(case['values'][2]),str(case['total'])]
-            for i,v in enumerate(vals):
-                draw.rectangle((xs[i],top,xs[i+1],top+42),outline=LIGHT_GRAY,width=2)
-                draw_centered_text(draw,(xs[i],top,xs[i+1],top+42),v,get_font(22,True))
-        draw_centered_text(draw,(250,1680,1000,1730),f"Answer Key  •  Cases {batch_start}–{batch_end}",get_font(23,True))
-        pages.append(page)
-    return pages
-
-
-def create_pdf(
-    subject,
-    brand_name,
-    custom_title,
-    category,
-    selected_letter,
-    start_number,
-    total_pages,
-    rotate_content,
-    paper_size,
-    artwork_mode="Black & White",
-    progress_bar=None,
-    status_box=None,
-    difficulty="Within 20",
-    include_answer_key=False,
-):
-    pdf_buffer = io.BytesIO()
-    pdf_page_size = A4 if paper_size == "A4" else letter
-    pdf = canvas.Canvas(pdf_buffer, pagesize=pdf_page_size, pageCompression=1)
-    pdf_width, pdf_height = pdf_page_size
-
-    for page_number in range(1, total_pages + 1):
-        if status_box is not None:
-            status_box.info(f"กำลังสร้างหน้า {page_number} จาก {total_pages}")
-
-        worksheet = build_page(
-            subject,
-            brand_name,
-            custom_title,
-            category,
-            selected_letter,
-            start_number,
-            page_number,
-            total_pages,
-            rotate_content,
-            difficulty=difficulty,
-            artwork_mode=artwork_mode,
-        )
-
-        rendered_page = worksheet.convert("L") if artwork_mode == "Black & White" else worksheet.convert("RGB")
-        page_buffer = io.BytesIO()
-        rendered_page.save(
-            page_buffer,
-            format="JPEG",
-            quality=93,
-            optimize=True,
-            progressive=True,
-            dpi=(150, 150),
-        )
-        page_buffer.seek(0)
-
-        pdf.drawImage(
-            ImageReader(page_buffer),
-            0,
-            0,
-            width=pdf_width,
-            height=pdf_height,
-            preserveAspectRatio=True,
-            mask="auto",
-        )
-        pdf.showPage()
-
-        worksheet.close()
-        rendered_page.close()
-        page_buffer.close()
-
-        if progress_bar is not None:
-            progress_bar.progress(page_number / total_pages)
-
-    if include_answer_key and subject == "Math Detectives":
-        for key_page in create_detective_answer_key(brand_name, custom_title, category, total_pages, difficulty):
-            key_buffer = io.BytesIO()
-            key_page.save(key_buffer, format="JPEG", quality=93, optimize=True)
-            key_buffer.seek(0)
-            pdf.drawImage(ImageReader(key_buffer), 0, 0, width=pdf_width, height=pdf_height, preserveAspectRatio=True, mask="auto")
-            pdf.showPage()
-            key_page.close(); key_buffer.close()
-    pdf.save()
-    pdf_buffer.seek(0)
-    return pdf_buffer.getvalue()
-
-
-
-# =========================================================
-# Happy Paws Factory V3 — Web UI
-# =========================================================
-st.set_page_config(page_title="Happy Paws Factory V4.2", page_icon="🐾", layout="wide", initial_sidebar_state="expanded")
-st.markdown("""
-<style>
-@import url('https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap');
-html, body, [class*="css"] {font-family:'Nunito',sans-serif;}
-.stApp {background:linear-gradient(135deg,#fffaf1 0%,#f4f7ff 52%,#f8f2ff 100%);}
-.block-container {padding-top:1.5rem;max-width:1450px;}
-.hero {background:linear-gradient(120deg,#28233f,#51466f 58%,#8b719d);padding:30px 34px;border-radius:26px;color:white;box-shadow:0 12px 35px #30234a22;margin-bottom:22px;}
-.hero h1 {color:white;font-size:2.25rem;font-weight:900;margin:0;} .hero p {color:#f4edf9;font-size:1rem;margin:.35rem 0 0;}
-div[data-testid="stMetric"] {background:#ffffffd9;border:1px solid #ece5f3;padding:16px;border-radius:18px;box-shadow:0 5px 18px #30234a0c;}
-.stTabs [data-baseweb="tab-list"] {gap:10px;} .stTabs [data-baseweb="tab"] {background:#ffffffc9;border-radius:12px 12px 0 0;padding:12px 18px;font-weight:800;}
-.stButton>button, .stDownloadButton>button {border-radius:13px;font-weight:800;min-height:46px;}
-section[data-testid="stSidebar"] {background:#f2eef8;}
-div[data-testid="stAlert"] {border-radius:14px;}
-</style>
-<div class="hero"><h1>🐾 Happy Paws Factory <span style="font-size:.58em;opacity:.8">V4.2</span></h1><p>Worksheet Studio · Math Detectives · Image Library · Print-ready PDF for Happy Paws Learning</p></div>
-""", unsafe_allow_html=True)
-
-with st.sidebar:
-    st.header("Worksheet Settings")
-
-    st.subheader("Image providers")
-    secret_unsplash = ""
+                raw=path.read_bytes(); digest=hashlib.sha1(raw).hexdigest()
+                if digest in seen: continue
+                im=Image.open(BytesIO(raw)); im.verify(); im=Image.open(BytesIO(raw)).convert('RGBA')
+                if im.width<20 or im.height<20: continue
+                seen.add(digest); found.append({'name':clean_name(path.name),'raw':raw,'image':im,'hash':digest,'source':str(path.relative_to(BASE))})
+            except Exception: continue
+    return found
+
+def combine_assets(uploaded, category):
+    local=load_local_images(category)
+    # User uploads appear first so they remain easy to prioritize.
+    merged=[]; seen=set()
+    for item in (uploaded or [])+local:
+        if item['hash'] not in seen: merged.append(item); seen.add(item['hash'])
+    return merged, local
+
+def make_detective_case(rng, limit):
+    # Three linked clues. Every displayed quantity is derived from the same solution.
+    a=rng.randint(2, max(3, min(6,limit//2+2)))
+    add=rng.randint(1, min(3,max(1,limit-a)))
+    b=a+add
+    less=rng.randint(1,min(2,max(1,b-1)))
+    d=b-less
+    return {'apple':a,'banana':b,'orange':d,'total':a+b+d,
+            'clues':[f'There are {a} apples.',f'There are {add} more bananas than apples.',f'There is {less} fewer orange(s) than bananas.']}
+
+def make_detective_pdf(page_count, brand, title, paper, assets, bw, limit):
+    size=A4 if paper=='A4' else letter; out=BytesIO(); c=canvas.Canvas(out,pagesize=size); w,h=size; answer=[]
+    for page in range(1,page_count+1):
+        rng=random.Random(314159+page*104729)
+        draw_header(c,w,h,brand,title,'Counting',page,page_count,'Math Detectives')
+        text(c,'READ THE CLUES. SOLVE EACH MYSTERY!',w/2,h-139,12,True,INK,'center')
+        cases=[]
+        top=h-164; gap=12; card_h=(top-58-3*gap)/4
+        for i in range(4):
+            case=make_detective_case(rng,limit); y=top-(i+1)*card_h-i*gap
+            rounded(c,34,y,w-68,card_h,white,HexColor('#BFCFD8'),10)
+            c.setFillColor([BLUE,GREEN,PINK,PURPLE][i%4]); c.circle(52,y+card_h-17,10,fill=1,stroke=0)
+            text(c,str(i+1),52,y+card_h-20,8,True,INK,'center')
+            # Three clues, written in plain language and based on the same values.
+            cy=y+card_h-35
+            for clue in case['clues']:
+                text(c,'• '+clue,48,cy,8,False,INK); cy-=14
+            # three distinct picture labels with answer spaces
+            labels=[('Apples',case['apple']),('Bananas',case['banana']),('Oranges',case['orange'])]
+            sx=48; by=y+30
+            for j,(label,val) in enumerate(labels):
+                xx=sx+j*((w-112)/3)
+                text(c,label,xx,by+13,8,True,MUTED)
+                text(c,'Count: ______',xx,by,8,True,INK)
+            text(c,'TOTAL: __________',w-48,y+12,9,True,INK,'right')
+            cases.append({'case':i+1,'apples':case['apple'],'bananas':case['banana'],'oranges':case['orange'],'total':case['total'],'clues':case['clues']})
+        answer.append({'page':page,'cases':cases}); c.showPage()
+    c.save(); return out.getvalue(),answer
+
+def make_detective_answer_pdf(answer_pages,brand,title,paper):
+    size=A4 if paper=='A4' else letter; out=BytesIO(); c=canvas.Canvas(out,pagesize=size); w,h=size
+    for start in range(0,len(answer_pages),2):
+        c.setFillColor(PALE); c.rect(0,h-100,w,100,fill=1,stroke=0)
+        text(c,brand,40,h-43,10,True,MUTED); text(c,'Math Detectives — Answer Key',40,h-72,16,True,INK)
+        text(c,title[:65],w-40,h-52,8,False,MUTED,'right'); y=h-130
+        for page in answer_pages[start:start+2]:
+            text(c,f"Page {page['page']}",42,y,10,True,INK); y-=17
+            for case in page['cases']:
+                text(c,f"Case {case['case']}: Apples {case['apples']} | Bananas {case['bananas']} | Oranges {case['oranges']} | Total {case['total']}",54,y,8,False,INK); y-=13
+            y-=12
+        c.showPage()
+    c.save(); return out.getvalue()
+
+def fit_image(c,asset,x,y,w,h,bw=False):
     try:
-        secret_unsplash = str(st.secrets.get("UNSPLASH_ACCESS_KEY", "")).strip()
-    except Exception:
-        secret_unsplash = ""
-    unsplash_default = st.session_state.get("unsplash_key") or secret_unsplash or DEFAULT_UNSPLASH_KEY
-    st.session_state["unsplash_key"] = st.text_input(
-        "Unsplash Access Key", type="password", value=unsplash_default,
-        help="Optional. The built-in illustrations work without an API key."
-    )
-    st.session_state["pexels_key"] = st.text_input(
-        "Pexels API Key", type="password", value=st.session_state.get("pexels_key", "")
-    )
-    st.session_state["pixabay_key"] = st.text_input(
-        "Pixabay API Key", type="password", value=st.session_state.get("pixabay_key", "")
-    )
+        im=Image.open(BytesIO(asset['raw'])).convert('RGBA')
+        # White matte for transparent PNG, no black background in PDF.
+        matte=Image.new('RGBA',im.size,(255,255,255,255)); matte.alpha_composite(im); im=matte.convert('RGB')
+        if bw: im=ImageOps.grayscale(im).convert('RGB')
+        iw,ih=im.size; scale=min(w/iw,h/ih); dw,dh=iw*scale,ih*scale
+        c.drawImage(ImageReader(im),x+(w-dw)/2,y+(h-dh)/2,dw,dh,mask='auto')
+    except Exception: c.setStrokeColor(MUTED); c.rect(x,y,w,h,stroke=1,fill=0); c.setFont(FONT,7); c.drawCentredString(x+w/2,y+h/2,'Image unavailable')
 
-    st.subheader("Brand & worksheet")
-    brand_name = st.text_input("Store / Brand", value="Happy Paws Learning")
-    custom_title = st.text_input("Worksheet title", value="Kindergarten Math Worksheets")
-    subject = st.selectbox("Worksheet type", ["Math - Counting", "English - Alphabet", "Math Detectives"], help="Math Detectives uses three linked clues and generates verified answers.")
-    difficulty = st.selectbox("Detective difficulty", ["Within 10", "Within 20"], index=1, disabled=(subject != "Math Detectives"))
-    include_answer_key = st.checkbox("Add answer key as the final page", value=True, disabled=(subject != "Math Detectives"))
-    category = st.selectbox("Illustration theme", ["Animals", "Fruits", "Vehicles", "Objects", "Mixed"])
-    artwork_mode = st.selectbox("Artwork style", ["Mixed Color", "Black & White"])
-    st.caption("Mixed Color keeps full-color artwork. Black & White converts pages for economical printing.")
+def text(c,s,x,y,size=10,bold=False,color=INK,align='left'):
+    c.setFont(BOLD if bold else FONT,size); c.setFillColor(color)
+    s=str(s)
+    if align=='center': c.drawCentredString(x,y,s)
+    elif align=='right': c.drawRightString(x,y,s)
+    else: c.drawString(x,y,s)
 
-    if subject == "English - Alphabet":
-        available_letters = sorted(set(item[0].upper() for item in VOCABULARY.get(category, []) if item)) or ["A"]
-        selected_letter = st.selectbox("Starting letter", available_letters)
-        start_number = 1
-        rotate_content = st.checkbox("Rotate letter on each page", value=True)
-    elif subject == "Math - Counting":
-        start_number = st.number_input("Starting number", min_value=1, max_value=10, value=1, step=1)
-        selected_letter = "A"
-        rotate_content = st.checkbox("Rotate number on each page", value=True)
+def rounded(c,x,y,w,h,fill=white,stroke=HexColor('#C9D7DF'),r=10):
+    c.setFillColor(fill); c.setStrokeColor(stroke); c.setLineWidth(0.8); c.roundRect(x,y,w,h,r,fill=1,stroke=1)
+
+def draw_header(c,w,h,brand,title,mode,pno,total,layout):
+    # fixed header/footer bands; content never enters these zones
+    c.setFillColor(PALE); c.roundRect(28,h-104,w-56,76,12,fill=1,stroke=0)
+    text(c,brand[:50],42,h-43,8,True,MUTED)
+    text(c,f'{pno:02d} / {total:02d}',w-42,h-43,8,True,MUTED,'right')
+    # title constrained to one line by fitting font size
+    t=title[:72]; fs=17
+    while fs>10 and pdfmetrics.stringWidth(t,BOLD,fs)>w-90: fs-=1
+    text(c,t,42,h-66,fs,True,INK)
+    text(c,f'{MODE_LABEL[mode]}  •  {layout}',42,h-88,8,False,MUTED)
+    c.setStrokeColor(HexColor('#D7E1E7')); c.line(32,35,w-32,35)
+    text(c,'Name: __________________________________',36,20,8,False,MUTED)
+    text(c,'Happy Paws Learning',w-36,20,8,True,MUTED,'right')
+
+def make_item(mode,limit,rng):
+    if mode=='Counting': return {'a':rng.randint(1,10),'b':0,'ans':None,'op':'count'}
+    if mode=='Addition':
+        a=rng.randint(1,max(1,limit-1)); b=rng.randint(1,max(1,limit-a)); return {'a':a,'b':b,'ans':a+b,'op':'+'}
+    if mode=='Subtraction':
+        a=rng.randint(2,limit); b=rng.randint(1,a); return {'a':a,'b':b,'ans':a-b,'op':'−'}
+    if mode=='Compare':
+        a=rng.randint(1,limit); b=rng.randint(1,limit); return {'a':a,'b':b,'ans':'>' if a>b else '<' if a<b else '=', 'op':'compare'}
+    if mode=='Missing Numbers':
+        a=rng.randint(1,max(1,limit-1)); b=rng.randint(1,max(1,limit-a)); return {'a':a,'b':b,'ans':b,'total':a+b,'op':'missing'}
+    a=rng.randint(1,max(1,limit-1)); b=rng.randint(1,max(1,limit-a)); return {'a':a,'b':b,'ans':a+b,'op':'bond'}
+
+def answer_string(it,mode):
+    if mode=='Counting': return str(it['a'])
+    if mode=='Compare': return it['ans']
+    if mode=='Missing Numbers': return str(it['b'])
+    if mode=='Number Bonds': return str(it['ans'])
+    return str(it['ans'])
+
+def draw_pic_row(c,asset,x,y,count,bw,icon=23,gap=3):
+    # show exact count as clear individual image tiles
+    for j in range(count): fit_image(c,asset,x+j*(icon+gap),y,icon,icon,bw)
+
+def draw_activity(c,box,idx,it,mode,asset,bw,kind,rng):
+    x,y,w,h=box
+    palette=[BLUE,GREEN,PINK,PURPLE,HexColor('#FFF3D6')]
+    rounded(c,x,y,w,h,white,HexColor('#C8D6DE'),9)
+    c.setFillColor(palette[(idx-1)%len(palette)]); c.circle(x+15,y+h-15,9,fill=1,stroke=0)
+    text(c,idx,x+15,y+h-18,7,True,INK,'center')
+    # visual occupies a dedicated left/top region; text and response occupy a separate region
+    if mode=='Counting':
+        count=it['a']; cols=min(5,max(1,int((w-28)//27))); rows=(count+cols-1)//cols; icon=min(24,(w-28-(cols-1)*3)/cols)
+        for j in range(count):
+            rr=j//cols; cc=j%cols
+            fit_image(c,asset,x+12+cc*(icon+3),y+h-38-(rr+1)*(icon+3),icon,icon,bw)
+        text(c,'Count the pictures.',x+12,y+12,9,True)
+        text(c,'Answer: __________',x+w-12,y+12,10,True,INK,'right')
     else:
-        start_number = 1; selected_letter = "A"; rotate_content = True
+        # Two separate picture groups, or one picture for missing number / number bond.
+        picw=min(46,w*.18); pich=min(42,h*.42); py=y+h-pich-28
+        fit_image(c,asset,x+12,py,picw,pich,bw)
+        if mode in ('Addition','Subtraction','Compare'):
+            fit_image(c,asset,x+picw+24,py,picw,pich,bw)
+            draw_pic_row(c,asset,x+12,py-19,min(it['a'],10),bw,12,1)
+            draw_pic_row(c,asset,x+picw+24,py-19,min(it['b'],10),bw,12,1)
+        label=MODE_LABEL[mode]
+        text(c,label,x+12,y+12,8,True,MUTED)
+        if mode=='Addition': expr=f"{it['a']} + {it['b']} = ______"
+        elif mode=='Subtraction': expr=f"{it['a']} − {it['b']} = ______"
+        elif mode=='Compare': expr=f"{it['a']}   ______   {it['b']}"
+        elif mode=='Missing Numbers': expr=f"{it['a']} + ______ = {it['total']}"
+        else: expr=f"{it['a']} + {it['b']} = ______"
+        fs=18 if w>180 else 14
+        text(c,expr,x+w-12,y+12,fs,True,INK,'right')
 
-    total_pages = st.number_input("Number of pages", min_value=1, max_value=200, value=20, step=1)
-    paper_size = st.selectbox("Paper size", ["US Letter", "A4"], index=0)
+def template_boxes(kind,w,h):
+    # Content area fixed between y=54..h-125. 20 genuinely different compositions.
+    L,R=36,w-36; B,T=54,h-125; W=R-L; H=T-B; g=10
+    def grid(cols,rows):
+        cw=(W-g*(cols-1))/cols; ch=(H-g*(rows-1))/rows
+        return [(L+j*(cw+g), B+(rows-1-i)*(ch+g), cw,ch) for i in range(rows) for j in range(cols)]
+    if kind=='grid': return grid(2,3)
+    if kind=='train':
+        ch=(H-3*g)/4; return [(L,B+i*(ch+g),W,ch) for i in range(4)]
+    if kind=='ten': return grid(2,2)
+    if kind=='hunt':
+        ch=(H-3*g)/4; return [(L,B+i*(ch+g),W,ch) for i in range(4)]
+    if kind=='path': return [(L,B+H*.70,W*.46,H*.27),(L+W*.54,B+H*.70,W*.46,H*.27),(L+W*.27,B+H*.36,W*.46,H*.27),(L,B,W*.46,H*.27),(L+W*.54,B,W*.46,H*.27)]
+    if kind=='quiz': return grid(2,2)
+    if kind=='groups': return [(L,B+H*.53,W*.48,H*.42),(L+W*.52,B+H*.53,W*.48,H*.42),(L,B,W*.48,H*.48),(L+W*.52,B,W*.48,H*.48)]
+    if kind=='ladder':
+        return [(L+i*W*.055,B+i*H*.245,W*(.72+i*.07),H*.22) for i in range(4)]
+    if kind=='match': return grid(2,3)
+    if kind=='color': return grid(2,2)
+    if kind=='missing':
+        ch=(H-4*g)/5; return [(L,B+i*(ch+g),W,ch) for i in range(5)]
+    if kind=='bond': return grid(2,2)
+    if kind=='corners': return grid(2,2)
+    if kind=='spin': return [(L+W*.25,B+H*.53,W*.5,H*.43),(L,B,W*.48,H*.47),(L+W*.52,B,W*.48,H*.47)]
+    if kind=='graph': return [(L,B+H*.48,W,H*.48),(L,B,W*.48,H*.44),(L+W*.52,B,W*.48,H*.44)]
+    if kind=='sort': return grid(2,2)
+    if kind=='detective': return [(L,B+H*.58,W,H*.36),(L,B+H*.30,W*.48,H*.24),(L+W*.52,B+H*.30,W*.48,H*.24),(L,B,W,H*.25)]
+    if kind=='domino': return grid(2,3)
+    if kind=='workspace': return [(L,B+H*.38,W,H*.60),(L,B,W*.48,H*.33),(L+W*.52,B,W*.48,H*.33)]
+    return grid(2,3)
 
-# ให้ภาพจากเว็บเป็นภาพสีในโหมดสี และแปลงเป็นลายเส้นเมื่อเลือกขาวดำ
-st.session_state["web_line_art"] = artwork_mode == "Black & White"
+def make_pdf(page_specs,brand,title,mode,paper,bw,limit):
+    size=A4 if paper=='A4' else letter; out=BytesIO(); c=canvas.Canvas(out,pagesize=size); w,h=size; answer_pages=[]
+    for pno,spec in enumerate(page_specs,1):
+        template=TEMPLATES[(pno-1)%20]; name,desc,kind=template
+        draw_header(c,w,h,brand,title,mode,pno,len(page_specs),name)
+        boxes=template_boxes(kind,w,h); rng=random.Random(982451+pno*7919)
+        items=[]
+        for idx,box in enumerate(boxes,1):
+            it=make_item(mode,limit,rng); asset=spec['assets'][(idx-1)%len(spec['assets'])]
+            draw_activity(c,box,idx,it,mode,asset,bw,kind,rng)
+            items.append({'item':idx,'answer':answer_string(it,mode),'prompt':MODE_LABEL[mode]})
+        answer_pages.append({'page':pno,'template':name,'items':items}); c.showPage()
+    c.save(); return out.getvalue(),answer_pages
 
-st.markdown("### Production workspace")
-c1, c2, c3 = st.columns(3)
-c1.metric("Maximum batch size", "200 pages")
-c2.metric("Paper format", paper_size)
-c3.metric("Worksheet engine", "Math Detectives" if subject == "Math Detectives" else "Core Worksheets")
+def make_answer_pdf(answer_pages,brand,title,paper):
+    size=A4 if paper=='A4' else letter; out=BytesIO(); c=canvas.Canvas(out,pagesize=size); w,h=size
+    for start in range(0,len(answer_pages),2):
+        c.setFillColor(PALE); c.rect(0,h-100,w,100,fill=1,stroke=0)
+        text(c,brand,40,h-43,10,True,MUTED); text(c,'Answer Key',40,h-72,20,True,INK)
+        text(c,title[:70],w-40,h-52,9,False,MUTED,'right'); y=h-130
+        for page in answer_pages[start:start+2]:
+            text(c,f"Page {page['page']} — {page['template']}",42,y,11,True,INK); y-=20
+            for item in page['items']:
+                text(c,f"{item['item']}. {item['answer']}",58,y,9,False,INK); y-=14
+            y-=15
+        c.showPage()
+    c.save(); return out.getvalue()
 
-if not any(st.session_state.get(k, "") for k in ("unsplash_key", "pexels_key", "pixabay_key")):
-    st.info("No image API key is required to start. Built-in illustrations are available; connect an image provider later for more variety.")
+def cover_png(brand,title,pages,mode):
+    im=Image.new('RGB',(1800,1800),'#F3F7FA'); from PIL import ImageDraw,ImageFont
+    d=ImageDraw.Draw(im)
+    try: f1=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',74); f2=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',42)
+    except: f1=ImageFont.load_default(); f2=ImageFont.load_default()
+    d.rounded_rectangle((55,55,1745,1745),radius=70,fill='white',outline='#243746',width=10)
+    d.rounded_rectangle((110,110,1690,510),radius=55,fill='#FFF0C9')
+    for txt,y,font in [(brand[:40],195,f2),(title[:46],300,f1)]:
+        bb=d.textbbox((0,0),txt,font=font); d.text(((1800-(bb[2]-bb[0]))/2,y),txt,font=font,fill='#243746')
+    d.text((310,660),mode.upper()+' • PRINTABLE ACTIVITIES',font=f2,fill='#243746')
+    d.rounded_rectangle((280,900,1520,1210),radius=45,fill='#DCEEF7',outline='#243746',width=5)
+    txt=f'{pages} PRINTABLE PAGES'; bb=d.textbbox((0,0),txt,font=f1); d.text(((1800-(bb[2]-bb[0]))/2,1000),txt,font=f1,fill='#243746')
+    d.text((410,1450),'NO PREP  •  PRINT & GO',font=f2,fill='#243746')
+    b=BytesIO(); im.save(b,format='PNG'); return b.getvalue()
 
-tab_assets, tab_preview, tab_generate, tab_roadmap = st.tabs(["🖼️ Image Library", "Preview", "Generate PDF", "V4 Roadmap"])
+def listing_copy(title,mode,pages):
+    return f"""TITLE\n{title} | Kindergarten {mode} Worksheets | No Prep Math Activities\n\nDESCRIPTION\nMake math practice engaging with this printable kindergarten resource. This set includes {pages} worksheet pages focused on {mode.lower()}. Designed for classroom practice, centers, review, homework, or independent work.\n\nWHAT'S INCLUDED\n- {pages} printable worksheet pages\n- Answer key PDF\n- Print-ready PDF files\n\nSKILLS\n- Number sense and early math practice\n- Visual problem solving\n- Independent practice\n\nPLEASE NOTE\nReview every page, answer, image license, and grade-level fit before publishing. This listing text is a draft; verify marketplace policies and your rights to all uploaded artwork."""
 
-with tab_assets:
-    st.subheader("คลังภาพประกอบของ Happy Paws")
-    st.write("อัปโหลดภาพ PNG, JPG หรือ WEBP แล้วระบบจะนำไปใช้กับใบงานตามชื่อไฟล์โดยอัตโนมัติ")
-    st.info("ตัวอย่าง: อัปโหลดไฟล์ชื่อ cat.png ในหมวด Animals ระบบจะจับคู่กับคำว่า cat ในใบงานให้เอง")
-    asset_category = st.selectbox("เลือกหมวดภาพที่จะอัปโหลด", ["Animals", "Fruits", "Vehicles", "Objects", "General"], key="asset_upload_category")
-    uploaded_files = st.file_uploader(
-        "เลือกภาพได้หลายไฟล์พร้อมกัน", type=["png", "jpg", "jpeg", "webp"],
-        accept_multiple_files=True, key="asset_uploader_v41"
-    )
-    if uploaded_files:
-        store = _uploaded_asset_store()
-        added = 0
-        for uploaded_file in uploaded_files:
-            try:
-                raw = uploaded_file.getvalue()
-                with Image.open(io.BytesIO(raw)) as check_image:
-                    check_image.verify()
-                label = Path(uploaded_file.name).stem.replace("_", " ").replace("-", " ").strip()
-                if label:
-                    store[asset_category][label] = raw
-                    added += 1
-            except Exception:
-                st.warning(f"ข้ามไฟล์ {uploaded_file.name}: ไม่ใช่ไฟล์ภาพที่อ่านได้")
-        if added:
-            st.success(f"รับภาพแล้ว {added} ไฟล์ในหมวด {asset_category}")
-            VOCABULARY[asset_category if asset_category != "General" else "Mixed"] = get_local_items(asset_category) if asset_category != "General" else get_web_items("Mixed")
-    current_store = _uploaded_asset_store()
-    total_uploaded = sum(len(group) for group in current_store.values())
-    st.metric("ภาพที่อัปโหลดในเซสชันนี้", total_uploaded)
-    for group_name in ("Animals", "Fruits", "Vehicles", "Objects", "General"):
-        group_items = current_store.get(group_name, {})
-        if group_items:
-            with st.expander(f"{group_name} — {len(group_items)} ภาพ", expanded=(group_name == asset_category)):
-                cols = st.columns(4)
-                for index, (label, raw) in enumerate(group_items.items()):
-                    with cols[index % 4]:
-                        st.image(raw, caption=label, use_container_width=True)
-    st.caption("หมายเหตุ: ภาพที่อัปโหลดในหน้านี้เก็บไว้ในเซสชันปัจจุบันของ Streamlit เท่านั้น หากปิดเซสชันหรือแอปเริ่มใหม่อาจต้องอัปโหลดใหม่ หากต้องการเก็บถาวร ให้อัปโหลดไฟล์ลง GitHub ใน assets/ หมวดที่ตรงกัน")
+st.markdown("""<style>
+.block-container{padding-top:1.4rem;padding-bottom:2rem;max-width:1200px}
+[data-testid="stSidebar"]{background:#f4f8fb}
+.hero{padding:1.25rem 1.5rem;border-radius:20px;background:linear-gradient(120deg,#e5f3fb,#fff2d6);border:1px solid #d8e6ed;margin-bottom:1rem}
+.hero h1{margin:0;color:#243746;font-size:2rem}.hero p{margin:.35rem 0 0;color:#617786}
+div.stButton>button[kind="primary"]{border-radius:12px;font-weight:700;min-height:3rem}
+</style>
+<div class="hero"><h1>🐾 Happy Paws Factory</h1><p>ULTIMATE PRO • Printable worksheet studio for Teachers Pay Teachers</p></div>""",unsafe_allow_html=True)
+with st.sidebar:
+    st.header('⚙️ Project settings')
+    brand=st.text_input('Store / brand name','Happy Paws Learning')
+    subject=st.selectbox('Product type',['Math Worksheets','Math Detectives'])
+    title=st.text_input('Product title','Kindergarten Math Worksheets' if subject=='Math Worksheets' else 'Math Detectives — Read the Clues')
+    if subject=='Math Worksheets':
+        mode=st.selectbox('Worksheet skill',MODES,format_func=lambda m:{'Counting':'Counting','Addition':'Addition','Subtraction':'Subtraction','Compare':'Compare numbers','Missing Numbers':'Missing numbers','Number Bonds':'Number bonds'}[m])
+    else: mode='Counting'
+    pages=st.number_input('Number of pages',min_value=1,max_value=200,value=20,step=1)
+    limit=st.slider('Number range / difficulty',min_value=5,max_value=20,value=10)
+    paper=st.selectbox('Paper size',['US Letter','A4'])
+    bw=st.radio('Artwork style',['Black & white','Color'])=='Black & white'
 
-with tab_preview:
-    st.write("Preview the first worksheet page before producing the full set.")
-    with st.spinner("Creating preview..."):
-        preview = build_page(
-            subject, brand_name, custom_title, category, selected_letter,
-            int(start_number), 1, int(total_pages), rotate_content, difficulty=difficulty, artwork_mode=artwork_mode
-        )
-    if artwork_mode == "Black & White":
-        preview_display = preview.convert("L")
+st.subheader('1. Image library')
+cat=st.selectbox('Choose image category',['Animals','Fruits','Vehicles','Objects','Mixed'])
+uploads=st.file_uploader('Upload extra PNG / JPG / WEBP images (optional)',type=['png','jpg','jpeg','webp'],accept_multiple_files=True)
+uploaded=read_images(uploads)
+assets,local_assets=combine_assets(uploaded,cat)
+col1,col2,col3=st.columns(3)
+col1.metric('Images available',len(assets)); col2.metric('From asset folders',len(local_assets)); col3.metric('Uploaded this session',len(uploaded))
+if assets:
+    st.success('Image library ready. Images from your existing assets folders are loaded automatically.')
+    with st.expander('Preview image library',expanded=False):
+        cols=st.columns(min(6,len(assets)))
+        for i,a in enumerate(assets[:60]):
+            with cols[i%len(cols)]: st.image(a['image'],caption=a['name'],use_container_width=True)
+else:
+    st.warning('ยังไม่พบภาพใน assets/'+cat.lower()+' และยังไม่มีภาพอัปโหลด กรุณาเพิ่มภาพในโฟลเดอร์ assets หรืออัปโหลดภาพด้านบน')
+
+st.subheader('2. Production settings')
+image_mode=st.radio('Image assignment',['Automatic rotation','Assign images by page'],horizontal=True,disabled=(subject=='Math Detectives'))
+manual={}
+if assets and image_mode=='Assign images by page' and subject=='Math Worksheets':
+    for start_page in range(1,int(pages)+1,10):
+        with st.expander(f'Pages {start_page}–{min(start_page+9,int(pages))}',expanded=(start_page==1)):
+            cols=st.columns(2)
+            for j,pno in enumerate(range(start_page,min(start_page+10,int(pages)+1))):
+                with cols[j%2]: manual[pno]=st.selectbox(f'Page {pno}',range(len(assets)),format_func=lambda i:assets[i]['name'],key=f'imgpage_{pno}')
+
+if subject=='Math Detectives':
+    st.info('แต่ละหน้า มี 4 คดี แต่ละคดีมีคำใบ้ 3 ข้อที่เชื่อมโยงกัน เด็กต้องหาจำนวนผลไม้แต่ละชนิดและหาผลรวม โดยเฉลยคำนวณจากคำใบ้จริง')
+else:
+    st.info('มี 20 รูปแบบการจัดหน้า สลับใช้ตามลำดับ และสุ่มโจทย์ใหม่ในแต่ละหน้า')
+
+st.subheader('3. Preview & production')
+if subject=='Math Worksheets':
+    st.caption('Worksheet PDF + Answer Key + TPT cover PNG + listing draft + production report')
+else:
+    st.caption('Math Detectives PDF + calculated answer key + TPT cover PNG + listing draft + production report')
+
+if st.button('🔍 Create 1-page preview',use_container_width=True,disabled=(subject=='Math Worksheets' and not assets)):
+    if subject=='Math Detectives':
+        pdf,ap=make_detective_pdf(1,brand,title,paper,assets,bw,int(limit)); ans=make_detective_answer_pdf(ap,brand,title,paper)
     else:
-        preview_display = preview.convert("RGB")
-    st.image(preview_display, caption="Page 1 preview", use_container_width=True)
-    preview_buffer = io.BytesIO()
-    preview_display.save(preview_buffer, format="PNG", optimize=True)
-    st.download_button(
-        "Download preview PNG", data=preview_buffer.getvalue(),
-        file_name="happy_paws_v4_1_preview.png", mime="image/png"
-    )
-    preview.close()
-    preview_display.close()
-    preview_buffer.close()
+        specs=[{'assets':[assets[0]]}]; pdf,ap=make_pdf(specs,brand,title,mode,paper,bw,int(limit)); ans=make_answer_pdf(ap,brand,title,paper)
+    st.session_state['preview_pdf']=pdf; st.session_state['preview_answer']=ans
+if 'preview_pdf' in st.session_state:
+    c1,c2=st.columns(2)
+    c1.download_button('⬇️ Download preview PDF',st.session_state['preview_pdf'],'HPF_Preview.pdf','application/pdf',use_container_width=True)
+    c2.download_button('⬇️ Download preview answer key',st.session_state['preview_answer'],'HPF_Preview_Answer_Key.pdf','application/pdf',use_container_width=True)
 
-with tab_generate:
-    st.write(f"Ready to create **{int(total_pages)} pages** for **{brand_name}**.")
-    st.info("Math Detectives สร้างคำใบ้แบบสัมพันธ์กัน ตรวจคำตอบทุกหน้า และเพิ่มเฉลยท้ายชุดได้เมื่อเลือก Answer Key")
-    if st.button(f"Create {int(total_pages)}-page PDF", type="primary", use_container_width=True):
-        progress_bar = st.progress(0)
-        status_box = st.empty()
-        try:
-            pdf_bytes = create_pdf(
-                subject, brand_name, custom_title, category, selected_letter,
-                int(start_number), int(total_pages), rotate_content, paper_size,
-                artwork_mode, progress_bar, status_box, difficulty=difficulty, include_answer_key=include_answer_key
-            )
-            st.session_state["worksheet_pdf"] = pdf_bytes
-            st.session_state["worksheet_filename"] = f"happy_paws_v4_2_{'math_detectives' if subject == 'Math Detectives' else 'worksheets'}_{int(total_pages)}_pages.pdf"
-            status_box.success(f"Finished: {int(total_pages)} pages.")
-        except Exception as error:
-            status_box.error(f"Could not create the PDF: {error}")
-            st.exception(error)
+generate_disabled=(subject=='Math Worksheets' and not assets)
+if st.button('🚀 Generate complete TPT product pack',type='primary',use_container_width=True,disabled=generate_disabled):
+    with st.spinner('Building your complete product pack...'):
+        if subject=='Math Detectives':
+            pdf,ap=make_detective_pdf(int(pages),brand,title,paper,assets,bw,int(limit)); ans=make_detective_answer_pdf(ap,brand,title,paper)
+        else:
+            specs=[]
+            for pno in range(1,int(pages)+1):
+                if image_mode=='Assign images by page': chosen=[assets[manual.get(pno,0)]]
+                else:
+                    offset=(pno-1)%len(assets); chosen=[assets[(offset+j)%len(assets)] for j in range(min(4,len(assets)))]
+                specs.append({'assets':chosen})
+            pdf,ap=make_pdf(specs,brand,title,mode,paper,bw,int(limit)); ans=make_answer_pdf(ap,brand,title,paper)
+        cover=cover_png(brand,title,int(pages),subject if subject=='Math Detectives' else mode)
+        listing=listing_copy(title,subject if subject=='Math Detectives' else mode,int(pages))
+        pkg=BytesIO()
+        with zipfile.ZipFile(pkg,'w',zipfile.ZIP_DEFLATED) as z:
+            z.writestr('01_Worksheets.pdf',pdf); z.writestr('02_Answer_Key.pdf',ans); z.writestr('03_TPT_Cover.png',cover); z.writestr('04_TPT_Listing_Draft.txt',listing)
+            report={'product_type':subject,'pages':int(pages),'mode':mode,'paper':paper,'number_range':int(limit),'answer_pages':ap,'layout_sequence':([TEMPLATES[i%20][0] for i in range(int(pages))] if subject=='Math Worksheets' else ['4 clue cases per page']*int(pages)),'images_used':[a.get('source',a['name']) for a in assets]}
+            z.writestr('05_Production_Report.json',json.dumps(report,indent=2,ensure_ascii=False))
+            z.writestr('06_REVIEW_BEFORE_SELLING.txt','Proofread all questions and answers. Print-test at actual size. Check image ownership/licensing and marketplace policies. Verify grade-level suitability before publishing.')
+        st.session_state['final_zip']=pkg.getvalue(); st.session_state['final_pdf']=pdf; st.session_state['final_ans']=ans; st.session_state['final_cover']=cover; st.session_state['final_listing']=listing
+    st.success(f'สร้างชุดงาน {int(pages)} หน้า พร้อมเฉลย ปก และคำอธิบายสินค้าเรียบร้อย')
+if 'final_zip' in st.session_state:
+    st.download_button('📦 Download complete TPT pack (ZIP)',st.session_state['final_zip'],'Happy_Paws_Factory_Ultimate_Pro_Pack.zip','application/zip',type='primary',use_container_width=True)
+    with st.expander('Download individual files'):
+        st.download_button('Worksheets PDF',st.session_state['final_pdf'],'Worksheets.pdf','application/pdf')
+        st.download_button('Answer Key PDF',st.session_state['final_ans'],'Answer_Key.pdf','application/pdf')
+        st.download_button('TPT Cover PNG',st.session_state['final_cover'],'TPT_Cover.png','image/png')
+        st.download_button('Listing Draft TXT',st.session_state['final_listing'],'TPT_Listing_Draft.txt','text/plain')
 
-    if "worksheet_pdf" in st.session_state:
-        st.download_button(
-            "⬇ Download worksheet PDF",
-            data=st.session_state["worksheet_pdf"],
-            file_name=st.session_state.get("worksheet_filename", "happy_paws_worksheets.pdf"),
-            mime="application/pdf",
-            use_container_width=True
-        )
-
-with tab_roadmap:
-    st.markdown("""
-    **V4.2 — Math Detectives milestone**
-    - Added linked three-clue Math Detectives worksheet generator
-    - Automatically validates all generated values and answer totals
-    - Optional answer key page generated from the same case data
-    - Select Animals, Fruits, Vehicles, Objects or Mixed themes
-    - Choose difficulty within 10 or within 20
-
-    **V4.1 — Image Library milestone**
-    - อัปโหลดภาพหลายไฟล์ผ่านหน้าแอปได้
-    - แสดงตัวอย่างภาพแยกตามหมวด
-    - จับคู่ภาพกับคำศัพท์จากชื่อไฟล์
-    - รองรับภาพใน GitHub assets และภาพจาก API
-    - Web interface built with Streamlit
-    - English alphabet and kindergarten counting worksheet generator
-    - Animals, fruits, vehicles, objects and mixed themes
-    - Color or black-and-white PDF export
-    - US Letter and A4 output
-    - Batch generation up to 200 pages
-    - Unsplash-first image search with Pexels/Pixabay options from V2
-
-    **Next milestones**
-    1. Add/subtract/compare/missing-number activity templates
-    2. Answer-key generation tied to each generated question
-    3. TPT cover and preview-page generator
-    4. Asset library manager with source/license metadata
-    5. Save and reopen projects; export a complete TPT product ZIP
-    """)
+with st.expander('📌 Notes & troubleshooting'):
+    st.markdown("""- ระบบค้นหารูปภาพแบบ recursive จาก `assets/animals`, `assets/fruits`, `assets/vehicles`, `assets/objects`, `assets/images` รวมถึงโฟลเดอร์ย่อย
+- ถ้าใช้ Streamlit Community Cloud ต้อง commit โฟลเดอร์ assets เข้า GitHub repository เดียวกับ app.py
+- ไฟล์ภาพที่อัปโหลดผ่านหน้าเว็บจะอยู่เฉพาะ session ปัจจุบัน ส่วนภาพใน GitHub assets จะอ่านได้ทุกครั้ง
+- Math Detectives สร้างคำใบ้จากค่าคำตอบชุดเดียวกันและคำนวณเฉลยตามความสัมพันธ์จริง
+- ตรวจสอบ PDF และสิทธิ์การใช้ภาพก่อนนำไปจำหน่ายบน TPT""")
