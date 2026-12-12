@@ -1,7 +1,5 @@
 from __future__ import annotations
 import streamlit as st
-import streamlit.components.v1 as components
-import base64
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter, A4
 from reportlab.lib.colors import HexColor, white, black
@@ -12,6 +10,7 @@ from PIL import Image, ImageOps
 from io import BytesIO
 from pathlib import Path
 import random, zipfile, re, json, hashlib, os
+import fitz  # PyMuPDF: render the exact generated PDF pages as PNG previews
 
 st.set_page_config(page_title='Happy Paws Factory | Ultimate Pro', page_icon='🐾', layout='wide')
 BASE=Path(__file__).resolve().parent
@@ -307,76 +306,38 @@ def cover_png(brand,title,pages,mode):
 def listing_copy(title,mode,pages):
     return f"""TITLE\n{title} | Kindergarten {mode} Worksheets | No Prep Math Activities\n\nDESCRIPTION\nMake math practice engaging with this printable kindergarten resource. This set includes {pages} worksheet pages focused on {mode.lower()}. Designed for classroom practice, centers, review, homework, or independent work.\n\nWHAT'S INCLUDED\n- {pages} printable worksheet pages\n- Answer key PDF\n- Print-ready PDF files\n\nSKILLS\n- Number sense and early math practice\n- Visual problem solving\n- Independent practice\n\nPLEASE NOTE\nReview every page, answer, image license, and grade-level fit before publishing. This listing text is a draft; verify marketplace policies and your rights to all uploaded artwork."""
 
-def live_svg_preview(page_no,title,mode,font_name,frame_name,paper_name,assets=None):
-    """Browser-rendered, immediately refreshed visual preview (not a PDF download)."""
-    W,H=(816,1056) if paper_name=='US Letter' else (794,1123)
-    name,desc,kind=TEMPLATES[(page_no-1)%20]
-    # Twenty compositions with different geometry and task identity.
-    layouts={
-      'grid':[(.05,.21,.43,.28),(.52,.21,.43,.28),(.05,.53,.43,.28),(.52,.53,.43,.28)],
-      'train':[(.06,.18,.88,.16),(.06,.38,.88,.16),(.06,.58,.88,.16),(.06,.78,.88,.16)],
-      'ten':[(.06,.20,.42,.30),(.52,.20,.42,.30),(.06,.55,.42,.30),(.52,.55,.42,.30)],
-      'hunt':[(.05,.18,.90,.16),(.05,.38,.90,.16),(.05,.58,.90,.16),(.05,.78,.90,.16)],
-      'path':[(.05,.20,.40,.19),(.55,.20,.40,.19),(.30,.42,.40,.19),(.05,.65,.40,.19),(.55,.65,.40,.19)],
-      'quiz':[(.05,.20,.43,.29),(.52,.20,.43,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)],
-      'groups':[(.05,.20,.43,.32),(.52,.20,.43,.32),(.05,.56,.90,.26)],
-      'ladder':[(.05,.18,.65,.16),(.14,.38,.68,.16),(.23,.58,.68,.16),(.32,.78,.63,.16)],
-      'match':[(.05,.20,.40,.29),(.55,.20,.40,.29),(.05,.53,.40,.29),(.55,.53,.40,.29)],
-      'color':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
-      'missing':[(.05,.17,.90,.12),(.05,.34,.90,.12),(.05,.51,.90,.12),(.05,.68,.90,.12),(.05,.85,.90,.09)],
-      'bond':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
-      'corners':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
-      'spin':[(.27,.19,.46,.35),(.05,.58,.40,.25),(.55,.58,.40,.25)],
-      'graph':[(.05,.18,.90,.42),(.05,.65,.43,.22),(.52,.65,.43,.22)],
-      'sort':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
-      'detective':[(.05,.18,.90,.28),(.05,.50,.43,.20),(.52,.50,.43,.20),(.05,.74,.90,.16)],
-      'domino':[(.05,.20,.43,.29),(.52,.20,.43,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)],
-      'workspace':[(.05,.18,.90,.47),(.05,.69,.43,.18),(.52,.69,.43,.18)],
-      'review':[(.05,.18,.28,.29),(.36,.18,.28,.29),(.67,.18,.28,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)]}
-    labels={'grid':['COUNT & WRITE','LOOK CLOSELY','ADD GROUPS','CHECK IT'],'train':['ENGINE','CAR 1','CAR 2','FINISH LINE'],'ten':['FILL THE FRAME','COUNT THE DOTS','MAKE TEN','WRITE IT'],'hunt':['FIND IT','COUNT IT','COMPARE IT','RECORD IT'],'path':['START','STEP 1','STEP 2','STEP 3','FINISH'],'quiz':['CHOICE A','CHOICE B','CHOICE C','CHOICE D'],'groups':['GROUP A','GROUP B','COMPARE'],'ladder':['WARM UP','LEVEL 1','LEVEL 2','BOSS CHALLENGE'],'match':['MATCH','CONNECT','SOLVE','CHECK'],'color':['COLOR & COUNT','SHADE THE SET','FIND TOTAL','WRITE'],'missing':['FIND THE GAP','WHAT IS MISSING?','COMPLETE IT','THINK AGAIN','EXIT TICKET'],'bond':['PART','PART','WHOLE','NUMBER BOND'],'corners':['NORTH','EAST','SOUTH','WEST'],'spin':['SPIN & SOLVE','TASK A','TASK B'],'graph':['PICTURE GRAPH','READ THE GRAPH','ANSWER'],'sort':['SORT BY SIZE','SORT BY TYPE','COUNT EACH SET','COMPARE'],'detective':['CASE FILE','CLUE 1','CLUE 2','FINAL REPORT'],'domino':['DOMINO 1','DOMINO 2','DOMINO 3','DOMINO 4'],'workspace':['SHOW YOUR THINKING','TRY IT','EXPLAIN'],'review':['REVIEW 1','REVIEW 2','REVIEW 3','MIX IT UP','EXIT TICKET']}
-    font="'Comic Sans MS', 'Trebuchet MS', sans-serif" if 'Comic' in font_name else ('Georgia,serif' if 'Serif' in font_name else 'Arial,sans-serif')
-    edge={'Rounded pastel':'#89A7B7','Double line':'#486879','Dotted classroom':'#78909C','Bold badge':'#263B4A','Minimal clean':'#B7C5CC'}.get(frame_name,'#89A7B7')
-    dash='stroke-dasharray="5 5"' if frame_name=='Dotted classroom' else ''
-    a=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="100%" style="max-width:760px;background:#fff;border-radius:18px;box-shadow:0 10px 30px #263b4a22;font-family:{font}">',f'<rect x="15" y="15" width="{W-30}" height="{H-30}" rx="22" fill="white" stroke="{edge}" stroke-width="4"/>',f'<rect x="32" y="32" width="{W-64}" height="115" rx="17" fill="#EDF5F8"/>',f'<text x="52" y="66" font-size="16" fill="#617786" font-weight="bold">HAPPY PAWS LEARNING</text>',f'<text x="52" y="111" font-size="29" fill="#263B4A" font-weight="bold">{title[:35]}</text>',f'<text x="{W-50}" y="67" text-anchor="end" font-size="14" fill="#617786">PAGE {page_no:02d} • {name.upper()}</text>',f'<text x="48" y="178" font-size="18" font-weight="bold" fill="#263B4A">{MODE_LABEL[mode].upper()} — LOOK, THINK &amp; SOLVE!</text>']
-    colors=['#E6F3FA','#EAF5E9','#FCEBEC','#F0EAF9','#FFF3D8']
-    for i,(x,y,w,h) in enumerate(layouts[kind]):
-        X,Y,WW,HH=x*W,y*H,w*W,h*H; rr=2 if frame_name=='Minimal clean' else 15
-        a.append(f'<rect x="{X:.0f}" y="{Y:.0f}" width="{WW:.0f}" height="{HH:.0f}" rx="{rr}" fill="white" stroke="{edge}" stroke-width="{3 if frame_name=="Bold badge" else 2}" {dash}/>')
-        a.append(f'<rect x="{X+10:.0f}" y="{Y+9:.0f}" width="{min(WW-20,220):.0f}" height="29" rx="9" fill="{colors[i%5]}"/>')
-        a.append(f'<text x="{X+20:.0f}" y="{Y+29:.0f}" font-size="14" font-weight="bold" fill="#263B4A">{labels[kind][i%len(labels[kind])]}</text>')
-        n=3+(page_no*3+i*2)%6; tile=min(WW/(n+2),HH*.32,70); start=X+(WW-n*(tile+5))/2; cy=Y+HH*.48
-        for j in range(min(n,8)):
-            xx=start+j*(tile+5)
-            if assets:
-                import base64 as _b64
-                chosen=assets[(page_no*2+i+j)%len(assets)]
-                mime='image/png'
-                try:
-                    fmt=Image.open(BytesIO(chosen['raw'])).format or 'PNG'
-                    mime={'JPEG':'image/jpeg','WEBP':'image/webp'}.get(fmt,'image/png')
-                except Exception: pass
-                uri='data:'+mime+';base64,'+_b64.b64encode(chosen['raw']).decode('ascii')
-                a.append(f'<image href="{uri}" x="{xx:.1f}" y="{cy-tile/2:.1f}" width="{tile:.1f}" height="{tile:.1f}" preserveAspectRatio="xMidYMid meet"/>')
-            else:
-                a.append(f'<circle cx="{xx+tile/2:.1f}" cy="{cy:.1f}" r="{tile*.38:.1f}" fill="{colors[(i+j)%5]}" stroke="{edge}" stroke-width="1.4"/>')
-                a.append(f'<text x="{xx+tile/2:.1f}" y="{cy+tile*.15:.1f}" text-anchor="middle" font-size="{tile*.45:.1f}" fill="#263B4A">✿</text>')
-        a.append(f'<text x="{X+WW/2:.0f}" y="{Y+HH-15:.0f}" text-anchor="middle" font-size="16" font-weight="bold" fill="#263B4A">Answer: __________________</text>')
-    a.append(f'<text x="48" y="{H-45}" font-size="14" fill="#617786">Name: ______________________________</text><text x="{W-48}" y="{H-45}" text-anchor="end" font-size="14" fill="#617786">Happy Paws Learning</text></svg>')
-    return ''.join(a)
+@st.cache_data(show_spinner=False)
+def pdf_pages_as_png(pdf_bytes, scale=1.6):
+    """Render the exact PDF bytes produced by the worksheet engine into page images."""
+    doc = fitz.open(stream=pdf_bytes, filetype='pdf')
+    pages = []
+    matrix = fitz.Matrix(scale, scale)
+    for page in doc:
+        pix = page.get_pixmap(matrix=matrix, alpha=False)
+        pages.append(pix.tobytes('png'))
+    doc.close()
+    return pages
 
-def show_pdf_preview(pdf_bytes, height=900):
-    """Render the generated PDF directly inside the app; download is optional."""
-    encoded = base64.b64encode(pdf_bytes).decode("ascii")
-    html = f"""
-    <div style="border:1px solid #d7e1e7;border-radius:14px;overflow:hidden;background:#f4f7f9">
-      <div style="padding:10px 14px;font-weight:700;color:#243746">📄 Live worksheet preview</div>
-      <iframe src="data:application/pdf;base64,{encoded}"
-              width="100%" height="{height}px"
-              style="border:0;background:white" type="application/pdf">
-      </iframe>
-    </div>
-    """
-    components.html(html, height=height+55, scrolling=True)
+def show_real_worksheet_preview(pdf_bytes, key_prefix='worksheet'):
+    """Show page images rendered from the final PDF, not a separate mock-up."""
+    png_pages = pdf_pages_as_png(pdf_bytes)
+    if not png_pages:
+        st.error('ไม่สามารถสร้างภาพตัวอย่างจากไฟล์ใบงานได้')
+        return
+    st.success(f'สร้างใบงานจริงแล้ว {len(png_pages)} หน้า — ภาพด้านล่างมาจาก PDF ชุดเดียวกับที่จะดาวน์โหลด')
+    selected = st.selectbox(
+        'เลือกหน้าที่ต้องการตรวจสอบ',
+        options=list(range(1, len(png_pages)+1)),
+        format_func=lambda n: f'หน้า {n} จาก {len(png_pages)}',
+        key=f'{key_prefix}_page_selector'
+    )
+    st.image(png_pages[selected-1], caption=f'Worksheet page {selected}', use_container_width=True)
+    with st.expander(f'ดูภาพย่อทุกหน้า ({len(png_pages)} หน้า)', expanded=False):
+        cols = st.columns(3)
+        for i, page_png in enumerate(png_pages):
+            with cols[i % 3]:
+                st.image(page_png, caption=f'หน้า {i+1}', use_container_width=True)
+    return png_pages
 
 st.markdown("""<style>
 .block-container{padding-top:1.4rem;padding-bottom:2rem;max-width:1200px}
@@ -398,9 +359,8 @@ with st.sidebar:
     limit=st.slider('Number range / difficulty',min_value=5,max_value=20,value=10)
     paper=st.selectbox('Paper size',['US Letter','A4'])
     bw=st.radio('Artwork style',['Black & white','Color'])=='Black & white'
-    font_choice=st.selectbox('Worksheet font', ['Classic (Helvetica)','DejaVu Sans','Comic-style preview','Serif'] + [n for n in FONT_OPTIONS if n not in ['Classic (Helvetica)','DejaVu Sans']])
+    font_choice=st.selectbox('Worksheet font', ['Classic (Helvetica)','DejaVu Sans','Serif'] + [n for n in FONT_OPTIONS if n not in ['Classic (Helvetica)','DejaVu Sans']])
     frame_choice=st.selectbox('Worksheet border / frame',FRAME_OPTIONS)
-    preview_page=st.number_input('Preview page design',1,int(pages),1)
     if font_choice in FONT_OPTIONS: FONT,BOLD=FONT_OPTIONS[font_choice]
     elif font_choice=='Serif': FONT,BOLD='Times-Roman','Times-Bold'
     else: FONT,BOLD='Helvetica','Helvetica-Bold'
@@ -437,24 +397,21 @@ if subject=='Math Detectives':
 else:
     st.info('มี 20 โครงสร้างหน้าแตกต่างกันตามลำดับหน้า พร้อมโจทย์ที่สุ่มแยกต่อหน้า')
 
-st.subheader('3. Live design preview')
-st.caption('ปรับฟอนต์ กรอบ หรือเลือกหน้า แล้วภาพตัวอย่างจะเปลี่ยนทันทีบนหน้าเว็บ ไม่ต้องกดดาวน์โหลด')
-components.html(live_svg_preview(int(preview_page),title,mode,font_choice,frame_choice,paper,assets),height=900,scrolling=True)
-st.subheader('4. Preview & production')
+st.subheader('3. Preview & production')
 if subject=='Math Worksheets':
     st.caption('Worksheet PDF + Answer Key + TPT cover PNG + listing draft + production report')
 else:
     st.caption('Math Detectives PDF + calculated answer key + TPT cover PNG + listing draft + production report')
 
-if st.button('🔍 Create 1-page preview',use_container_width=True,disabled=(subject=='Math Worksheets' and not assets)):
+if st.button('🔍 Create 1-page production preview',use_container_width=True,disabled=(subject=='Math Worksheets' and not assets)):
     if subject=='Math Detectives':
         pdf,ap=make_detective_pdf(1,brand,title,paper,assets,bw,int(limit)); ans=make_detective_answer_pdf(ap,brand,title,paper)
     else:
         specs=[{'assets':[assets[0]]}]; pdf,ap=make_pdf(specs,brand,title,mode,paper,bw,int(limit)); ans=make_answer_pdf(ap,brand,title,paper)
     st.session_state['preview_pdf']=pdf; st.session_state['preview_answer']=ans
 if 'preview_pdf' in st.session_state:
-    st.success('ตัวอย่างพร้อมแล้ว — แสดงตัวอย่างบนหน้าเว็บด้านล่างทันที ไม่ต้องดาวน์โหลดก่อน')
-    show_pdf_preview(st.session_state['preview_pdf'], 850)
+    st.subheader('ภาพตัวอย่างจากใบงานที่ผลิตจริง')
+    show_real_worksheet_preview(st.session_state['preview_pdf'], 'single_preview')
     c1,c2=st.columns(2)
     c1.download_button('⬇️ Download preview PDF',st.session_state['preview_pdf'],'HPF_Preview.pdf','application/pdf',use_container_width=True)
     c2.download_button('⬇️ Download preview answer key',st.session_state['preview_answer'],'HPF_Preview_Answer_Key.pdf','application/pdf',use_container_width=True)
@@ -477,15 +434,15 @@ if st.button('🚀 Generate complete TPT product pack',type='primary',use_contai
         pkg=BytesIO()
         with zipfile.ZipFile(pkg,'w',zipfile.ZIP_DEFLATED) as z:
             z.writestr('01_Worksheets.pdf',pdf); z.writestr('02_Answer_Key.pdf',ans); z.writestr('03_TPT_Cover.png',cover); z.writestr('04_TPT_Listing_Draft.txt',listing)
-            report={'product_type':subject,'pages':int(pages),'mode':mode,'paper':paper,'number_range':int(limit),'font':font_choice,'frame':frame_choice,'answer_pages':ap,'layout_sequence':([TEMPLATES[i%20][0] for i in range(int(pages))] if subject=='Math Worksheets' else ['4 clue cases per page']*int(pages)),'images_used':[a.get('source',a['name']) for a in assets]}
+            report={'product_type':subject,'pages':int(pages),'mode':mode,'paper':paper,'number_range':int(limit),'font':font_choice,'frame':frame_choice,'answer_pages':ap,'layout_sequence':([TEMPLATES[i%20][0] for i in range(int(pages))] if subject=='Math Worksheets' else ['4 clue cases per page']*int(pages)),'images_used':[a.get('source',a['name']) for a in assets],'preview_source':'Rendered PNG pages from the exact generated PDF','font_applied_to_pdf':font_choice,'frame_applied_to_pdf':frame_choice}
             z.writestr('05_Production_Report.json',json.dumps(report,indent=2,ensure_ascii=False))
-            z.writestr('06_REVIEW_BEFORE_SELLING.txt','Proofread all questions and answers. Print-test at actual size. Check image ownership/licensing and marketplace policies. Verify grade-level suitability before publishing.')
+            z.writestr('06_REVIEW_BEFORE_SELLING.txt','QUALITY CHECKLIST\n1. Confirm every question is appropriate for the selected grade and number range.\n2. Check that each answer key entry matches its worksheet item.\n3. Check visual clarity, writing space, image relevance, and print contrast.\n4. Print-test at actual size (US Letter or A4).\n5. Check image ownership/licensing and marketplace policies.\nIMPORTANT: This generator currently creates structured practice pages; teacher review is required before commercial publication. Do not describe the pack as standards-aligned to a named curriculum unless you have mapped and verified the learning objectives.')
         st.session_state['final_zip']=pkg.getvalue(); st.session_state['final_pdf']=pdf; st.session_state['final_ans']=ans; st.session_state['final_cover']=cover; st.session_state['final_listing']=listing
     st.success(f'สร้างชุดงาน {int(pages)} หน้า พร้อมเฉลย ปก และคำอธิบายสินค้าเรียบร้อย')
 if 'final_zip' in st.session_state:
-    st.subheader('4. Live preview — generated worksheets')
-    st.caption('เปิดดูตัวอย่าง PDF บนหน้าเว็บได้ทันที โดยไม่ต้องดาวน์โหลด')
-    show_pdf_preview(st.session_state['final_pdf'], 950)
+    st.subheader('ภาพใบงานที่ผลิตเสร็จแล้ว')
+    st.caption('ภาพทุกหน้าแปลงมาจาก PDF ผลิตจริงชุดเดียวกับไฟล์ดาวน์โหลด')
+    show_real_worksheet_preview(st.session_state['final_pdf'], 'final_product')
     st.download_button('📦 Download complete TPT pack (ZIP)',st.session_state['final_zip'],'Happy_Paws_Factory_Ultimate_Pro_Pack.zip','application/zip',type='primary',use_container_width=True)
     with st.expander('Download individual files'):
         st.download_button('Worksheets PDF',st.session_state['final_pdf'],'Worksheets.pdf','application/pdf')
