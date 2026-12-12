@@ -21,12 +21,21 @@ IMAGE_EXTS={'.png','.jpg','.jpeg','.webp'}
 INK=HexColor('#243746'); MUTED=HexColor('#617786'); PALE=HexColor('#F3F7FA'); GOLD=HexColor('#F6C85F'); BLUE=HexColor('#DCEEF7'); PINK=HexColor('#FCE7E7'); GREEN=HexColor('#E4F2E7'); PURPLE=HexColor('#EEE8FA')
 
 # Font fallback: DejaVu is bundled by most Linux Streamlit images; PDF uses registered TTF where available.
-FONT='Helvetica'; BOLD='Helvetica-Bold'
+FONT='Helvetica'; BOLD='Helvetica-Bold'; FONT_OPTIONS={'Classic (Helvetica)':('Helvetica','Helvetica-Bold')}; FRAME_STYLE='Rounded pastel'
+FRAME_OPTIONS=['Rounded pastel','Double line','Dotted classroom','Bold badge','Minimal clean']
 for regular,bold in [('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'),(str(ASSET/'fonts'/'ComicNeue-Regular.ttf'),str(ASSET/'fonts'/'ComicNeue-Bold.ttf'))]:
     if Path(regular).exists() and Path(bold).exists():
         try:
-            pdfmetrics.registerFont(TTFont('HPF-Regular',regular)); pdfmetrics.registerFont(TTFont('HPF-Bold',bold)); FONT='HPF-Regular'; BOLD='HPF-Bold'; break
+            pdfmetrics.registerFont(TTFont('HPF-Regular',regular)); pdfmetrics.registerFont(TTFont('HPF-Bold',bold)); FONT='HPF-Regular'; BOLD='HPF-Bold'; FONT_OPTIONS['DejaVu Sans']=('HPF-Regular','HPF-Bold')
         except Exception: pass
+
+for fp in sorted((ASSET/'fonts').glob('*')) if (ASSET/'fonts').exists() else []:
+    if fp.suffix.lower() not in {'.ttf','.otf'}: continue
+    try:
+        key='HPF_'+re.sub(r'[^A-Za-z0-9]','_',fp.stem)
+        pdfmetrics.registerFont(TTFont(key,str(fp)))
+        FONT_OPTIONS[fp.stem]=(key,key)
+    except Exception: pass
 
 TEMPLATES=[
  ('Picture Grid','Six picture task cards','grid'),('Number Train','Four connected train cars','train'),('Ten-Frame Lab','Ten-frame counting stations','ten'),('Find & Circle','Large picture hunt rows','hunt'),('Number Path','Stepping-stone number trail','path'),('Mini Quiz','Four multiple-choice panels','quiz'),('Picture Groups','Compare picture groups','groups'),('Task Ladder','Four rising challenge steps','ladder'),('Match & Solve','Picture-to-equation matching','match'),('Count & Color','Color-by-number style panels','color'),('Missing Number','Equation puzzle strips','missing'),('Number Bonds','Part-part-whole mats','bond'),('Four Corners','Four large challenge zones','corners'),('Spin & Solve','Spinner-inspired activity wheel','spin'),('Picture Graph','Picture graph and questions','graph'),('Sort & Classify','Sort picture groups','sort'),('Number Detective','Clue cards and solve box','detective'),('Domino Math','Domino-inspired equation tiles','domino'),('Show Your Work','Large workspace with mini tasks','workspace'),('Mixed Review','Mixed skill review board','review')]
@@ -140,7 +149,17 @@ def text(c,s,x,y,size=10,bold=False,color=INK,align='left'):
     else: c.drawString(x,y,s)
 
 def rounded(c,x,y,w,h,fill=white,stroke=HexColor('#C9D7DF'),r=10):
-    c.setFillColor(fill); c.setStrokeColor(stroke); c.setLineWidth(0.8); c.roundRect(x,y,w,h,r,fill=1,stroke=1)
+    c.setFillColor(fill); c.setStrokeColor(stroke)
+    if FRAME_STYLE=='Double line':
+        c.setLineWidth(1.5); c.roundRect(x,y,w,h,r,fill=1,stroke=1); c.setLineWidth(.55); c.roundRect(x+4,y+4,w-8,h-8,max(3,r-3),fill=0,stroke=1)
+    elif FRAME_STYLE=='Dotted classroom':
+        c.setDash(2,2); c.setLineWidth(1.2); c.roundRect(x,y,w,h,r,fill=1,stroke=1); c.setDash()
+    elif FRAME_STYLE=='Bold badge':
+        c.setLineWidth(2.2); c.roundRect(x,y,w,h,r,fill=1,stroke=1)
+    elif FRAME_STYLE=='Minimal clean':
+        c.setLineWidth(.5); c.rect(x,y,w,h,fill=1,stroke=1)
+    else:
+        c.setLineWidth(1); c.roundRect(x,y,w,h,r,fill=1,stroke=1)
 
 def draw_header(c,w,h,brand,title,mode,pno,total,layout):
     # fixed header/footer bands; content never enters these zones
@@ -288,6 +307,63 @@ def cover_png(brand,title,pages,mode):
 def listing_copy(title,mode,pages):
     return f"""TITLE\n{title} | Kindergarten {mode} Worksheets | No Prep Math Activities\n\nDESCRIPTION\nMake math practice engaging with this printable kindergarten resource. This set includes {pages} worksheet pages focused on {mode.lower()}. Designed for classroom practice, centers, review, homework, or independent work.\n\nWHAT'S INCLUDED\n- {pages} printable worksheet pages\n- Answer key PDF\n- Print-ready PDF files\n\nSKILLS\n- Number sense and early math practice\n- Visual problem solving\n- Independent practice\n\nPLEASE NOTE\nReview every page, answer, image license, and grade-level fit before publishing. This listing text is a draft; verify marketplace policies and your rights to all uploaded artwork."""
 
+def live_svg_preview(page_no,title,mode,font_name,frame_name,paper_name,assets=None):
+    """Browser-rendered, immediately refreshed visual preview (not a PDF download)."""
+    W,H=(816,1056) if paper_name=='US Letter' else (794,1123)
+    name,desc,kind=TEMPLATES[(page_no-1)%20]
+    # Twenty compositions with different geometry and task identity.
+    layouts={
+      'grid':[(.05,.21,.43,.28),(.52,.21,.43,.28),(.05,.53,.43,.28),(.52,.53,.43,.28)],
+      'train':[(.06,.18,.88,.16),(.06,.38,.88,.16),(.06,.58,.88,.16),(.06,.78,.88,.16)],
+      'ten':[(.06,.20,.42,.30),(.52,.20,.42,.30),(.06,.55,.42,.30),(.52,.55,.42,.30)],
+      'hunt':[(.05,.18,.90,.16),(.05,.38,.90,.16),(.05,.58,.90,.16),(.05,.78,.90,.16)],
+      'path':[(.05,.20,.40,.19),(.55,.20,.40,.19),(.30,.42,.40,.19),(.05,.65,.40,.19),(.55,.65,.40,.19)],
+      'quiz':[(.05,.20,.43,.29),(.52,.20,.43,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)],
+      'groups':[(.05,.20,.43,.32),(.52,.20,.43,.32),(.05,.56,.90,.26)],
+      'ladder':[(.05,.18,.65,.16),(.14,.38,.68,.16),(.23,.58,.68,.16),(.32,.78,.63,.16)],
+      'match':[(.05,.20,.40,.29),(.55,.20,.40,.29),(.05,.53,.40,.29),(.55,.53,.40,.29)],
+      'color':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
+      'missing':[(.05,.17,.90,.12),(.05,.34,.90,.12),(.05,.51,.90,.12),(.05,.68,.90,.12),(.05,.85,.90,.09)],
+      'bond':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
+      'corners':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
+      'spin':[(.27,.19,.46,.35),(.05,.58,.40,.25),(.55,.58,.40,.25)],
+      'graph':[(.05,.18,.90,.42),(.05,.65,.43,.22),(.52,.65,.43,.22)],
+      'sort':[(.05,.20,.43,.30),(.52,.20,.43,.30),(.05,.55,.43,.30),(.52,.55,.43,.30)],
+      'detective':[(.05,.18,.90,.28),(.05,.50,.43,.20),(.52,.50,.43,.20),(.05,.74,.90,.16)],
+      'domino':[(.05,.20,.43,.29),(.52,.20,.43,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)],
+      'workspace':[(.05,.18,.90,.47),(.05,.69,.43,.18),(.52,.69,.43,.18)],
+      'review':[(.05,.18,.28,.29),(.36,.18,.28,.29),(.67,.18,.28,.29),(.05,.53,.43,.29),(.52,.53,.43,.29)]}
+    labels={'grid':['COUNT & WRITE','LOOK CLOSELY','ADD GROUPS','CHECK IT'],'train':['ENGINE','CAR 1','CAR 2','FINISH LINE'],'ten':['FILL THE FRAME','COUNT THE DOTS','MAKE TEN','WRITE IT'],'hunt':['FIND IT','COUNT IT','COMPARE IT','RECORD IT'],'path':['START','STEP 1','STEP 2','STEP 3','FINISH'],'quiz':['CHOICE A','CHOICE B','CHOICE C','CHOICE D'],'groups':['GROUP A','GROUP B','COMPARE'],'ladder':['WARM UP','LEVEL 1','LEVEL 2','BOSS CHALLENGE'],'match':['MATCH','CONNECT','SOLVE','CHECK'],'color':['COLOR & COUNT','SHADE THE SET','FIND TOTAL','WRITE'],'missing':['FIND THE GAP','WHAT IS MISSING?','COMPLETE IT','THINK AGAIN','EXIT TICKET'],'bond':['PART','PART','WHOLE','NUMBER BOND'],'corners':['NORTH','EAST','SOUTH','WEST'],'spin':['SPIN & SOLVE','TASK A','TASK B'],'graph':['PICTURE GRAPH','READ THE GRAPH','ANSWER'],'sort':['SORT BY SIZE','SORT BY TYPE','COUNT EACH SET','COMPARE'],'detective':['CASE FILE','CLUE 1','CLUE 2','FINAL REPORT'],'domino':['DOMINO 1','DOMINO 2','DOMINO 3','DOMINO 4'],'workspace':['SHOW YOUR THINKING','TRY IT','EXPLAIN'],'review':['REVIEW 1','REVIEW 2','REVIEW 3','MIX IT UP','EXIT TICKET']}
+    font="'Comic Sans MS', 'Trebuchet MS', sans-serif" if 'Comic' in font_name else ('Georgia,serif' if 'Serif' in font_name else 'Arial,sans-serif')
+    edge={'Rounded pastel':'#89A7B7','Double line':'#486879','Dotted classroom':'#78909C','Bold badge':'#263B4A','Minimal clean':'#B7C5CC'}.get(frame_name,'#89A7B7')
+    dash='stroke-dasharray="5 5"' if frame_name=='Dotted classroom' else ''
+    a=[f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="100%" style="max-width:760px;background:#fff;border-radius:18px;box-shadow:0 10px 30px #263b4a22;font-family:{font}">',f'<rect x="15" y="15" width="{W-30}" height="{H-30}" rx="22" fill="white" stroke="{edge}" stroke-width="4"/>',f'<rect x="32" y="32" width="{W-64}" height="115" rx="17" fill="#EDF5F8"/>',f'<text x="52" y="66" font-size="16" fill="#617786" font-weight="bold">HAPPY PAWS LEARNING</text>',f'<text x="52" y="111" font-size="29" fill="#263B4A" font-weight="bold">{title[:35]}</text>',f'<text x="{W-50}" y="67" text-anchor="end" font-size="14" fill="#617786">PAGE {page_no:02d} • {name.upper()}</text>',f'<text x="48" y="178" font-size="18" font-weight="bold" fill="#263B4A">{MODE_LABEL[mode].upper()} — LOOK, THINK &amp; SOLVE!</text>']
+    colors=['#E6F3FA','#EAF5E9','#FCEBEC','#F0EAF9','#FFF3D8']
+    for i,(x,y,w,h) in enumerate(layouts[kind]):
+        X,Y,WW,HH=x*W,y*H,w*W,h*H; rr=2 if frame_name=='Minimal clean' else 15
+        a.append(f'<rect x="{X:.0f}" y="{Y:.0f}" width="{WW:.0f}" height="{HH:.0f}" rx="{rr}" fill="white" stroke="{edge}" stroke-width="{3 if frame_name=="Bold badge" else 2}" {dash}/>')
+        a.append(f'<rect x="{X+10:.0f}" y="{Y+9:.0f}" width="{min(WW-20,220):.0f}" height="29" rx="9" fill="{colors[i%5]}"/>')
+        a.append(f'<text x="{X+20:.0f}" y="{Y+29:.0f}" font-size="14" font-weight="bold" fill="#263B4A">{labels[kind][i%len(labels[kind])]}</text>')
+        n=3+(page_no*3+i*2)%6; tile=min(WW/(n+2),HH*.32,70); start=X+(WW-n*(tile+5))/2; cy=Y+HH*.48
+        for j in range(min(n,8)):
+            xx=start+j*(tile+5)
+            if assets:
+                import base64 as _b64
+                chosen=assets[(page_no*2+i+j)%len(assets)]
+                mime='image/png'
+                try:
+                    fmt=Image.open(BytesIO(chosen['raw'])).format or 'PNG'
+                    mime={'JPEG':'image/jpeg','WEBP':'image/webp'}.get(fmt,'image/png')
+                except Exception: pass
+                uri='data:'+mime+';base64,'+_b64.b64encode(chosen['raw']).decode('ascii')
+                a.append(f'<image href="{uri}" x="{xx:.1f}" y="{cy-tile/2:.1f}" width="{tile:.1f}" height="{tile:.1f}" preserveAspectRatio="xMidYMid meet"/>')
+            else:
+                a.append(f'<circle cx="{xx+tile/2:.1f}" cy="{cy:.1f}" r="{tile*.38:.1f}" fill="{colors[(i+j)%5]}" stroke="{edge}" stroke-width="1.4"/>')
+                a.append(f'<text x="{xx+tile/2:.1f}" y="{cy+tile*.15:.1f}" text-anchor="middle" font-size="{tile*.45:.1f}" fill="#263B4A">✿</text>')
+        a.append(f'<text x="{X+WW/2:.0f}" y="{Y+HH-15:.0f}" text-anchor="middle" font-size="16" font-weight="bold" fill="#263B4A">Answer: __________________</text>')
+    a.append(f'<text x="48" y="{H-45}" font-size="14" fill="#617786">Name: ______________________________</text><text x="{W-48}" y="{H-45}" text-anchor="end" font-size="14" fill="#617786">Happy Paws Learning</text></svg>')
+    return ''.join(a)
+
 def show_pdf_preview(pdf_bytes, height=900):
     """Render the generated PDF directly inside the app; download is optional."""
     encoded = base64.b64encode(pdf_bytes).decode("ascii")
@@ -322,6 +398,13 @@ with st.sidebar:
     limit=st.slider('Number range / difficulty',min_value=5,max_value=20,value=10)
     paper=st.selectbox('Paper size',['US Letter','A4'])
     bw=st.radio('Artwork style',['Black & white','Color'])=='Black & white'
+    font_choice=st.selectbox('Worksheet font', ['Classic (Helvetica)','DejaVu Sans','Comic-style preview','Serif'] + [n for n in FONT_OPTIONS if n not in ['Classic (Helvetica)','DejaVu Sans']])
+    frame_choice=st.selectbox('Worksheet border / frame',FRAME_OPTIONS)
+    preview_page=st.number_input('Preview page design',1,int(pages),1)
+    if font_choice in FONT_OPTIONS: FONT,BOLD=FONT_OPTIONS[font_choice]
+    elif font_choice=='Serif': FONT,BOLD='Times-Roman','Times-Bold'
+    else: FONT,BOLD='Helvetica','Helvetica-Bold'
+    FRAME_STYLE=frame_choice
 
 st.subheader('1. Image library')
 cat=st.selectbox('Choose image category',['Animals','Fruits','Vehicles','Objects','Mixed'])
@@ -352,9 +435,12 @@ if assets and image_mode=='Assign images by page' and subject=='Math Worksheets'
 if subject=='Math Detectives':
     st.info('แต่ละหน้า มี 4 คดี แต่ละคดีมีคำใบ้ 3 ข้อที่เชื่อมโยงกัน เด็กต้องหาจำนวนผลไม้แต่ละชนิดและหาผลรวม โดยเฉลยคำนวณจากคำใบ้จริง')
 else:
-    st.info('มี 20 รูปแบบการจัดหน้า สลับใช้ตามลำดับ และสุ่มโจทย์ใหม่ในแต่ละหน้า')
+    st.info('มี 20 โครงสร้างหน้าแตกต่างกันตามลำดับหน้า พร้อมโจทย์ที่สุ่มแยกต่อหน้า')
 
-st.subheader('3. Preview & production')
+st.subheader('3. Live design preview')
+st.caption('ปรับฟอนต์ กรอบ หรือเลือกหน้า แล้วภาพตัวอย่างจะเปลี่ยนทันทีบนหน้าเว็บ ไม่ต้องกดดาวน์โหลด')
+components.html(live_svg_preview(int(preview_page),title,mode,font_choice,frame_choice,paper,assets),height=900,scrolling=True)
+st.subheader('4. Preview & production')
 if subject=='Math Worksheets':
     st.caption('Worksheet PDF + Answer Key + TPT cover PNG + listing draft + production report')
 else:
@@ -391,7 +477,7 @@ if st.button('🚀 Generate complete TPT product pack',type='primary',use_contai
         pkg=BytesIO()
         with zipfile.ZipFile(pkg,'w',zipfile.ZIP_DEFLATED) as z:
             z.writestr('01_Worksheets.pdf',pdf); z.writestr('02_Answer_Key.pdf',ans); z.writestr('03_TPT_Cover.png',cover); z.writestr('04_TPT_Listing_Draft.txt',listing)
-            report={'product_type':subject,'pages':int(pages),'mode':mode,'paper':paper,'number_range':int(limit),'answer_pages':ap,'layout_sequence':([TEMPLATES[i%20][0] for i in range(int(pages))] if subject=='Math Worksheets' else ['4 clue cases per page']*int(pages)),'images_used':[a.get('source',a['name']) for a in assets]}
+            report={'product_type':subject,'pages':int(pages),'mode':mode,'paper':paper,'number_range':int(limit),'font':font_choice,'frame':frame_choice,'answer_pages':ap,'layout_sequence':([TEMPLATES[i%20][0] for i in range(int(pages))] if subject=='Math Worksheets' else ['4 clue cases per page']*int(pages)),'images_used':[a.get('source',a['name']) for a in assets]}
             z.writestr('05_Production_Report.json',json.dumps(report,indent=2,ensure_ascii=False))
             z.writestr('06_REVIEW_BEFORE_SELLING.txt','Proofread all questions and answers. Print-test at actual size. Check image ownership/licensing and marketplace policies. Verify grade-level suitability before publishing.')
         st.session_state['final_zip']=pkg.getvalue(); st.session_state['final_pdf']=pdf; st.session_state['final_ans']=ans; st.session_state['final_cover']=cover; st.session_state['final_listing']=listing
