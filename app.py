@@ -2,7 +2,7 @@ from __future__ import annotations
 import streamlit as st
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import letter, A4
-from reportlab.lib.colors import HexColor, white, black
+from reportlab.lib.colors import HexColor, white
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -177,6 +177,8 @@ def combine_assets(uploaded, category: str):
 
 def fit_image(c, asset, x, y, w, h, bw=False, font_pair=('Helvetica', 'Helvetica-Bold')):
     reg_font, _ = font_pair
+    if w <= 2 or h <= 2:
+        return
     try:
         im = Image.open(BytesIO(asset['raw'])).convert('RGBA')
         matte = Image.new('RGBA', im.size, (255, 255, 255, 255))
@@ -233,7 +235,7 @@ def rounded(c, x, y, w, h, fill=white, stroke=HexColor('#C9D7DF'), r=10, frame_s
 
 
 def draw_header(c, w, h, brand, title, mode, pno, total, layout, font_pair):
-    reg_font, bold_font = font_pair
+    _, bold_font = font_pair
     c.setFillColor(PALE)
     c.roundRect(28, h - 104, w - 56, 76, 12, fill=1, stroke=0)
     text(c, brand[:50], 42, h - 43, 8, True, MUTED, font_pair=font_pair)
@@ -359,7 +361,7 @@ def make_detective_answer_pdf(answer_pages, brand, title, paper, font_pair):
     return out.getvalue()
 
 
-def make_item(mode, limit, rng):
+def _single_item(mode, limit, rng):
     if mode == 'Counting':
         return {'a': rng.randint(1, min(10, limit)), 'b': 0, 'ans': None, 'op': 'count'}
     if mode == 'Addition':
@@ -368,7 +370,7 @@ def make_item(mode, limit, rng):
         return {'a': a, 'b': b, 'ans': a + b, 'op': '+'}
     if mode == 'Subtraction':
         a = rng.randint(2, max(2, limit))
-        b = rng.randint(1, a)
+        b = rng.randint(1, a - 1 if a > 1 else 1)
         return {'a': a, 'b': b, 'ans': a - b, 'op': '−'}
     if mode == 'Compare':
         a = rng.randint(1, limit)
@@ -383,6 +385,24 @@ def make_item(mode, limit, rng):
     return {'a': a, 'b': b, 'ans': a + b, 'op': 'bond'}
 
 
+def make_page_items(mode, limit, count, rng):
+    items = []
+    seen_keys = set()
+    for _ in range(count):
+        chosen = None
+        for _ in range(25):
+            cand = _single_item(mode, limit, rng)
+            key = (cand['a'], cand['b'], cand.get('total'))
+            if key not in seen_keys:
+                seen_keys.add(key)
+                chosen = cand
+                break
+        if chosen is None:
+            chosen = _single_item(mode, limit, rng)
+        items.append(chosen)
+    return items
+
+
 def answer_string(it, mode):
     if mode == 'Counting':
         return str(it['a'])
@@ -393,9 +413,14 @@ def answer_string(it, mode):
     return str(it['ans'])
 
 
-def draw_pic_row(c, asset, x, y, count, bw, icon=14, gap=2, font_pair=('Helvetica', 'Helvetica-Bold')):
-    for j in range(count):
-        fit_image(c, asset, x + j * (icon + gap), y, icon, icon, bw, font_pair=font_pair)
+def draw_pic_row(c, asset, x, y, count, bw, icon=11, gap=2, max_w=90, font_pair=('Helvetica', 'Helvetica-Bold')):
+    if count <= 0 or max_w <= 6:
+        return
+    shown = min(count, 8)
+    step = min(icon + gap, max_w / max(1, shown))
+    sz = max(7, min(icon, step - 1))
+    for j in range(shown):
+        fit_image(c, asset, x + j * step, y, sz, sz, bw, font_pair=font_pair)
 
 
 def draw_domino_pips(c, x, y, w, h, n):
@@ -436,40 +461,48 @@ def draw_activity(c, box, idx, it, mode, asset, bw, kind, font_pair, frame_style
 
     if mode == 'Counting':
         count = it['a']
-        cols = min(5, max(1, int((w - 28) // 27)))
-        icon = min(22, max(12, (w - 28 - (cols - 1) * 3) / cols))
+        avail_w = max(24, w - 24)
+        avail_h = max(20, h - 54)
+        cols = min(5, max(1, int(avail_w // 26)))
+        rows = (count + cols - 1) // cols
+        icon = min(22, max(10, min(avail_w / max(1, cols) - 3, avail_h / max(1, rows) - 3)))
         for j in range(count):
             rr = j // cols
             cc = j % cols
-            fit_image(c, asset, x + 12 + cc * (icon + 3), y + h - 36 - (rr + 1) * (icon + 3), icon, icon, bw, font_pair=font_pair)
-        text(c, 'Count the pictures.', x + 12, y + 12, 9, True, INK, font_pair=font_pair)
-        text(c, 'Answer: __________', x + w - 12, y + 12, 10, True, INK, 'right', font_pair=font_pair)
+            fit_image(c, asset, x + 12 + cc * (icon + 3), y + h - 32 - (rr + 1) * (icon + 3), icon, icon, bw, font_pair=font_pair)
+        text(c, 'Count:', x + 12, y + 11, 8, True, MUTED, font_pair=font_pair)
+        text(c, '______', x + w - 12, y + 11, 11, True, INK, 'right', font_pair=font_pair)
     else:
-        picw = min(42, w * 0.16)
-        pich = min(38, h * 0.38)
-        py = y + h - pich - 26
-        fit_image(c, asset, x + 12, py, picw, pich, bw, font_pair=font_pair)
-        if mode in ('Addition', 'Subtraction', 'Compare'):
-            fit_image(c, asset, x + picw + 22, py, picw, pich, bw, font_pair=font_pair)
-            draw_pic_row(c, asset, x + 12, py - 16, min(it['a'], 8), bw, 11, 1, font_pair=font_pair)
-            draw_pic_row(c, asset, x + picw + 22, py - 16, min(it['b'], 8), bw, 11, 1, font_pair=font_pair)
-        elif kind == 'domino':
-            draw_domino_pips(c, x + picw + 24, py, 34, pich, min(it['a'], 10))
+        top_y = y + h - 28
+        pic_h = max(18, min(32, h * 0.28))
+        pic_y = max(y + 30, top_y - pic_h)
+        half_w = max(24, (w - 36) / 2)
 
-        label = MODE_LABEL[mode]
-        text(c, label, x + 12, y + 12, 8, True, MUTED, font_pair=font_pair)
-        if mode == 'Addition':
-            expr = f"{it['a']} + {it['b']} = ______"
-        elif mode == 'Subtraction':
-            expr = f"{it['a']} − {it['b']} = ______"
-        elif mode == 'Compare':
-            expr = f"{it['a']}   ______   {it['b']}"
-        elif mode == 'Missing Numbers':
-            expr = f"{it['a']} + ______ = {it['total']}"
+        if mode in ('Addition', 'Subtraction', 'Compare'):
+            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
+            fit_image(c, asset, x + 18 + half_w, pic_y, half_w, pic_h, bw, font_pair=font_pair)
+            if h >= 115:
+                draw_pic_row(c, asset, x + 12, pic_y - 13, it['a'], bw, icon=10, gap=1, max_w=half_w, font_pair=font_pair)
+                draw_pic_row(c, asset, x + 18 + half_w, pic_y - 13, it['b'], bw, icon=10, gap=1, max_w=half_w, font_pair=font_pair)
+        elif kind == 'domino':
+            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
+            draw_domino_pips(c, x + 18 + half_w, pic_y, min(42, half_w), pic_h, min(it['a'], 10))
         else:
-            expr = f"{it['a']} + {it['b']} = ______"
-        fs = 16 if w > 180 else 13
-        text(c, expr, x + w - 12, y + 12, fs, True, INK, 'right', font_pair=font_pair)
+            fit_image(c, asset, x + 12, pic_y, half_w, pic_h, bw, font_pair=font_pair)
+
+        if mode == 'Addition':
+            expr = f"{it['a']} + {it['b']} = _____"
+        elif mode == 'Subtraction':
+            expr = f"{it['a']} − {it['b']} = _____"
+        elif mode == 'Compare':
+            expr = f"{it['a']}  _____  {it['b']}"
+        elif mode == 'Missing Numbers':
+            expr = f"{it['a']} + _____ = {it['total']}"
+        else:
+            expr = f"{it['a']} + {it['b']} = _____"
+
+        fs = 14 if w > 180 else 11
+        text(c, expr, x + w - 12, y + 11, fs, True, INK, 'right', font_pair=font_pair)
 
 
 def template_boxes(kind, w, h):
@@ -489,7 +522,7 @@ def template_boxes(kind, w, h):
     if kind == 'train':
         ch = (H - 3 * g) / 4
         return [(L, B + i * (ch + g), W, ch) for i in range(4)]
-    if kind == 'ten':
+    if kind in ('ten', 'quiz', 'bond', 'corners', 'sort', 'color'):
         return grid(2, 2)
     if kind == 'hunt':
         ch = (H - 3 * g) / 4
@@ -502,8 +535,6 @@ def template_boxes(kind, w, h):
             (L, B, W * 0.46, H * 0.27),
             (L + W * 0.54, B, W * 0.46, H * 0.27),
         ]
-    if kind in ('quiz', 'ten', 'bond', 'corners', 'sort'):
-        return grid(2, 2)
     if kind == 'groups':
         return [
             (L, B + H * 0.53, W * 0.48, H * 0.42),
@@ -515,8 +546,6 @@ def template_boxes(kind, w, h):
         return [(L + i * W * 0.055, B + i * H * 0.245, W * (0.72 + i * 0.07), H * 0.22) for i in range(4)]
     if kind in ('match', 'domino', 'review'):
         return grid(2, 3)
-    if kind == 'color':
-        return grid(2, 2)
     if kind == 'missing':
         ch = (H - 4 * g) / 5
         return [(L, B + i * (ch + g), W, ch) for i in range(5)]
@@ -560,9 +589,9 @@ def make_pdf(page_specs, brand, title, mode, paper, bw, limit, font_pair, frame_
         draw_header(c, w, h, brand, title, mode, pno, len(page_specs), name, font_pair)
         boxes = template_boxes(kind, w, h)
         rng = random.Random(982451 + pno * 7919)
+        page_items = make_page_items(mode, limit, len(boxes), rng)
         items = []
-        for idx, box in enumerate(boxes, 1):
-            it = make_item(mode, limit, rng)
+        for idx, (box, it) in enumerate(zip(boxes, page_items), 1):
             asset = spec['assets'][(idx - 1) % len(spec['assets'])]
             draw_activity(c, box, idx, it, mode, asset, bw, kind, font_pair, frame_style)
             items.append({'item': idx, 'answer': answer_string(it, mode), 'prompt': MODE_LABEL[mode]})
@@ -746,7 +775,7 @@ if assets:
     with st.expander('Preview image library', expanded=False):
         cols = st.columns(min(6, len(assets)))
         for i, a in enumerate(assets[:60]):
-            with cols[i % len(cols)]:
+            with cols[i % 6]:
                 st.image(a['image'], caption=a['name'], use_container_width=True)
 else:
     st.warning(
@@ -792,7 +821,7 @@ if st.button('🔍 Create 1-page production preview', use_container_width=True, 
         pdf, ap = make_detective_pdf(1, brand, title, paper, bw, int(limit), font_pair, frame_style)
         ans = make_detective_answer_pdf(ap, brand, title, paper, font_pair)
     else:
-        specs = [{'assets': [assets[0]]}]
+        specs = [{'assets': assets[:min(4, len(assets))]}]
         pdf, ap = make_pdf(specs, brand, title, mode, paper, bw, int(limit), font_pair, frame_style)
         ans = make_answer_pdf(ap, brand, title, paper, font_pair)
     st.session_state['preview_pdf'] = pdf
